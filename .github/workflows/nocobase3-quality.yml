@@ -26,7 +26,7 @@ run-name: nocobase3-quality:${{ inputs.event_name == 'pull_request' && format('P
 #
 # - Everything runs for a push, for a comparison without a usable base, and for a change to what every package is
 #   built, linted or tested with: the root manifest, lockfile and workspace, npm and pnpm configuration, .gitignore,
-#   the root ESLint and lint-staged configuration, patches/, packages/tools/dev-config/, scripts/, tests/, .github/
+#   the root linter and lint-staged configuration, patches/, packages/tools/dev-config/, scripts/, tests/, .github/
 #   and dev/. A commit that predates the script runs everything too, so a pull request that is not rebased is safe.
 # - Otherwise the selected packages are the ones the diff touches and every package depending on them (dependencies,
 #   devDependencies and peerDependencies), plus the packages whose tests read a changed path without declaring it
@@ -215,7 +215,7 @@ jobs:
       - name: Build shared development config
         run: pnpm dev-config:build
 
-      # ESLint is run per package rather than over one list of every changed file. The type-aware rules build a
+      # Linting runs per package rather than over one list of every changed file. Legacy ESLint branches build a
       # TypeScript program per file and hold it for the length of the run, so a single process grows with the size of
       # the change: a repository-wide refactor touching a couple of thousand files exhausts the runner's heap and the
       # job dies with an allocation failure instead of a lint result. One process per package bounds that, because
@@ -224,10 +224,11 @@ jobs:
       # `...[$BASE_SHA]` selects the packages the diff touched and the packages depending on them, whose type-aware
       # rules read the changed package's types. The workspace root is excluded from it: it owns every file outside a
       # package, such as a changeset, so almost every change selects it, and its own `lint` script is a recursive lint
-      # of every package. The root's own files are covered instead by the root ESLint run below and by `db:lint`
-      # (dev/db, two seconds). A change to what every package lints with — the root manifest, lockfile, workspace
-      # catalog, npm or pnpm configuration, patches or the root ESLint configuration — runs the root `lint`, which is
-      # every package. A change to `@nocobase/dev-config` reaches every package through `...` already.
+      # of every package. The root's own files are covered instead by the root linter run below (Oxlint when
+      # `oxlint.config.ts` is present, legacy ESLint otherwise) and by `db:lint` (dev/db, two seconds). A change to
+      # what every package lints with — the root manifest, lockfile, workspace catalog, npm or pnpm configuration,
+      # patches or the root linter configuration — runs the root `lint`, which is every package. A change to
+      # `@nocobase/dev-config` reaches every package through `...` already.
       #
       # Prettier keeps taking every changed file at once. It parses and prints one file at a time without any
       # cross-file analysis, so its memory does not scale the same way — the same diff that kills ESLint peaks well
@@ -243,8 +244,9 @@ jobs:
             BASE_SHA="$(git rev-list --max-parents=0 "$HEAD_SHA")"
           fi
 
-          # Files outside any package: the root ESLint configuration covers `scripts/`, `tests/`, and the root
-          # `.js`/`.mjs`/`.cjs` files, but no package owns them, so the per-package run below never reaches them.
+          # Files outside any self-linting package or directory: the root linter configuration covers `scripts/`,
+          # `tests/`, and the root JS/TS files, whereas `packages/*`, `docs/*`, `ui-library/*`, and `dev/db/*` own
+          # their own linter configurations and are covered by the package-level `lint` and `db:lint` runs below.
           root_files=()
           prettier_files=()
           lint_everything=false
@@ -252,7 +254,7 @@ jobs:
           # Every change kind, deletions and both sides of renames included, decides whether everything is linted.
           while IFS= read -r -d '' file; do
             case "$file" in
-              package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.npmrc|.pnpmfile.cjs|pnpmfile.cjs|patches/*|eslint.config.js)
+              package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.npmrc|.pnpmfile.cjs|pnpmfile.cjs|patches/*|eslint.config.js|oxlint.config.ts)
                 lint_everything=true
                 ;;
             esac
@@ -260,7 +262,7 @@ jobs:
 
           while IFS= read -r -d '' file; do
             case "$file" in
-              packages/*) ;;
+              packages/*|docs/*|ui-library/*|dev/db/*) ;;
               *.js|*.jsx|*.mjs|*.cjs|*.ts|*.tsx|*.mts|*.cts) root_files+=("$file") ;;
             esac
 
@@ -272,7 +274,11 @@ jobs:
           done < <(git diff --name-only --diff-filter=ACMR -z "$BASE_SHA" "$HEAD_SHA")
 
           if ((${#root_files[@]})); then
-            pnpm exec eslint --no-warn-ignored --max-warnings 0 -- "${root_files[@]}"
+            if [ -f oxlint.config.ts ]; then
+              pnpm exec oxlint --type-aware --deny-warnings --no-error-on-unmatched-pattern -- "${root_files[@]}"
+            else
+              pnpm exec eslint --no-warn-ignored --max-warnings 0 -- "${root_files[@]}"
+            fi
           fi
 
           if [ "$lint_everything" = true ]; then
