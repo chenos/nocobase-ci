@@ -361,10 +361,10 @@ jobs:
       - name: Check API document declarations
         run: pnpm openapi:check
 
-      # Build runs the source and test projects together on commits that provide the workspace compiler.
-      # Keep this check name and the repository-wide checks above for branch protection.
+      # Full runs check types on this runner while Build prepares the tarballs for smoke tests.
+      # For a partial plan the workspace compiler checks the selected packages in Build.
       - name: Typecheck
-        if: ${{ needs.quality-plan.outputs.workspace_typescript != 'true' && needs.quality-plan.outputs.full == 'true' }}
+        if: ${{ needs.quality-plan.outputs.full == 'true' }}
         run: pnpm typecheck
 
       # The root `typecheck` script, narrowed to the selected packages; `db:typecheck` covers dev/db. The script is
@@ -658,7 +658,7 @@ jobs:
           fi
 
       - name: Build and typecheck the workspace
-        if: ${{ env.RUN_BUILD == 'true' && needs.quality-plan.outputs.workspace_typescript == 'true' }}
+        if: ${{ needs.quality-plan.outputs.full != 'true' && env.RUN_BUILD == 'true' && needs.quality-plan.outputs.workspace_typescript == 'true' }}
         env:
           QUALITY_PACKAGES: ${{ needs.quality-plan.outputs.packages }}
           QUALITY_BUILD_FULL: ${{ needs.quality-plan.outputs.build_full }}
@@ -666,7 +666,7 @@ jobs:
         run: pnpm quality:build
 
       - name: Build
-        if: ${{ env.BUILD_FULL == 'true' && needs.quality-plan.outputs.workspace_typescript != 'true' }}
+        if: ${{ env.BUILD_FULL == 'true' && (needs.quality-plan.outputs.full == 'true' || needs.quality-plan.outputs.workspace_typescript != 'true') }}
         run: pnpm build
 
       # The root `build` script, narrowed to the selected packages; it is compared first, so a change to it fails here
