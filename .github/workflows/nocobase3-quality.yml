@@ -70,6 +70,10 @@ on:
         description: Sent by the bot for every forwarded workflow; unused here.
         required: true
         type: string
+      workspace_cache:
+        description: Restore and save the workspace TypeScript cache.
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -146,6 +150,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      workspace_typescript: ${{ steps.compiler.outputs.enabled }}
       full: ${{ steps.select.outputs.full }}
       packages: ${{ steps.select.outputs.packages }}
       package_count: ${{ steps.select.outputs.package_count }}
@@ -168,6 +173,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
+
+      - name: Detect the workspace TypeScript build
+        id: compiler
+        run: |
+          enabled=$(node -p "Boolean(require('./package.json').scripts?.['quality:build'])")
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
 
       - name: Select affected packages
         id: select
@@ -350,14 +361,16 @@ jobs:
       - name: Check API document declarations
         run: pnpm openapi:check
 
+      # Build runs the source and test projects together on commits that provide the workspace compiler.
+      # Keep this check name and the repository-wide checks above for branch protection.
       - name: Typecheck
-        if: ${{ needs.quality-plan.outputs.full == 'true' }}
+        if: ${{ needs.quality-plan.outputs.workspace_typescript != 'true' && needs.quality-plan.outputs.full == 'true' }}
         run: pnpm typecheck
 
       # The root `typecheck` script, narrowed to the selected packages; `db:typecheck` covers dev/db. The script is
       # compared first, so a change to it fails here instead of silently leaving a part of the check unrun.
       - name: Check the typecheck script this narrowing replaces
-        if: ${{ needs.quality-plan.outputs.full != 'true' }}
+        if: ${{ needs.quality-plan.outputs.workspace_typescript != 'true' && needs.quality-plan.outputs.full != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -368,7 +381,7 @@ jobs:
           fi
 
       - name: Typecheck the selected packages
-        if: ${{ needs.quality-plan.outputs.full != 'true' && needs.quality-plan.outputs.package_count != '0' }}
+        if: ${{ needs.quality-plan.outputs.workspace_typescript != 'true' && needs.quality-plan.outputs.full != 'true' && needs.quality-plan.outputs.package_count != '0' }}
         env:
           FILTER: ${{ needs.quality-plan.outputs.filter }}
         run: |
@@ -376,7 +389,7 @@ jobs:
           pnpm -r --if-present $FILTER typecheck
 
       - name: Typecheck dev/db
-        if: ${{ needs.quality-plan.outputs.full != 'true' && needs.quality-plan.outputs.run_db_checks == 'true' }}
+        if: ${{ needs.quality-plan.outputs.workspace_typescript != 'true' && needs.quality-plan.outputs.full != 'true' && needs.quality-plan.outputs.run_db_checks == 'true' }}
         run: pnpm db:typecheck
 
   # The root `test` script, split across runners so that each takes about seven minutes. One runner took about 25
@@ -557,8 +570,8 @@ jobs:
           fi
 
   # A full plan builds every package, as `Create-app smoke` needs every tarball. Otherwise only the selected packages
-  # are built, in dependency order, and pack-checked: their builds compile against the other packages' sources, so no
-  # dist of an unselected package is needed. A plan selecting no package builds nothing.
+  # are checked and packed. The workspace compiler emits their referenced dependencies as well. A plan selecting
+  # no packages builds nothing, and earlier commits use the package-local compiler commands.
   build:
     name: Build
     needs:
@@ -594,14 +607,72 @@ jobs:
         if: ${{ env.RUN_BUILD == 'true' }}
         run: pnpm install --frozen-lockfile
 
+      - name: Identify the workspace compiler cache
+        id: workspace-cache
+        if: ${{ inputs.workspace_cache && env.RUN_BUILD == 'true' && needs.quality-plan.outputs.workspace_typescript == 'true' }}
+        env:
+          BUILD_INPUTS: ${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.pnpmfile.cjs', 'patches/**', 'packages/*/*/package.json', 'scripts/workspace-typescript.mjs') }}
+          WORKSPACE_PACKAGES: ${{ needs.quality-plan.outputs.packages }}
+          RUN_DB_CHECKS: ${{ needs.quality-plan.outputs.run_db_checks }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          SOURCE_PR: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          scope=$(printf '%s\n' "$BUILD_FULL" "$RUN_DB_CHECKS" "$WORKSPACE_PACKAGES" | sha256sum | cut -d' ' -f1)
+          target=$(printf '%s' "$TARGET_BRANCH" | sha256sum | cut -d' ' -f1)
+          prefix="nocobase3-tsc-v2-$RUNNER_OS-$RUNNER_ARCH-$BUILD_INPUTS-$scope-$target"
+          {
+            echo "key=$prefix-$SOURCE_PR-$(git rev-parse HEAD)"
+            echo 'restore<<KEYS'
+            echo "$prefix-$SOURCE_PR-"
+            if [[ "$SOURCE_PR" != 0 ]]; then
+              echo "$prefix-0-"
+            fi
+            echo KEYS
+          } >> "$GITHUB_OUTPUT"
+
+      # Keep build info and emitted files together. A pull request can reuse its earlier
+      # commits and a compatible cache from its target branch's push lane.
+      - name: Cache workspace TypeScript output
+        if: ${{ steps.workspace-cache.outputs.key != '' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            packages/*/*/node_modules/.cache/nocobase-tsc
+            packages/*/*/dist
+            !packages/templates/**/dist
+            !packages/tools/dev-config/dist
+          key: ${{ steps.workspace-cache.outputs.key }}
+          restore-keys: ${{ steps.workspace-cache.outputs.restore }}
+
+      # On a parallel runner a restored build info file can be newer than the checkout.
+      # Force TypeScript to compare input content while retaining the incremental state.
+      - name: Revalidate restored compiler inputs
+        if: ${{ steps.workspace-cache.outputs.key != '' }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          metadata=(packages/*/*/node_modules/.cache/nocobase-tsc/*.tsbuildinfo)
+          if ((${#metadata[@]})); then
+            touch -m -d @0 -- "${metadata[@]}"
+          fi
+
+      - name: Build and typecheck the workspace
+        if: ${{ env.RUN_BUILD == 'true' && needs.quality-plan.outputs.workspace_typescript == 'true' }}
+        env:
+          QUALITY_PACKAGES: ${{ needs.quality-plan.outputs.packages }}
+          QUALITY_BUILD_FULL: ${{ needs.quality-plan.outputs.build_full }}
+          QUALITY_DB_CHECKS: ${{ needs.quality-plan.outputs.run_db_checks }}
+        run: pnpm quality:build
+
       - name: Build
-        if: ${{ env.BUILD_FULL == 'true' }}
+        if: ${{ env.BUILD_FULL == 'true' && needs.quality-plan.outputs.workspace_typescript != 'true' }}
         run: pnpm build
 
       # The root `build` script, narrowed to the selected packages; it is compared first, so a change to it fails here
       # instead of building differently from it.
       - name: Build the selected packages
-        if: ${{ env.BUILD_FULL != 'true' && env.RUN_BUILD == 'true' }}
+        if: ${{ env.BUILD_FULL != 'true' && env.RUN_BUILD == 'true' && needs.quality-plan.outputs.workspace_typescript != 'true' }}
         shell: bash
         env:
           FILTER: ${{ needs.quality-plan.outputs.filter }}
