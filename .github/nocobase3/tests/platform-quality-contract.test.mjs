@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
 import test from 'node:test';
 
 const workflow = readFileSync(new URL('../../workflows/multi-tenant-platform-quality.yml', import.meta.url), 'utf8');
@@ -8,7 +11,7 @@ const checkout = readFileSync(new URL('../platform-checkout/action.yml', import.
 const tokenHelper = readFileSync(new URL('../source-token.sh', import.meta.url), 'utf8');
 const setup = readFileSync(new URL('../platform-setup/action.yml', import.meta.url), 'utf8');
 
-test('the platform workflow matches the Bot run-name, dispatch inputs and five check names', () => {
+test('the platform workflow matches the Bot run-name, dispatch inputs and check names', () => {
   assert.match(workflow, /^run-name: multi-tenant-platform-quality:.*inputs\.request_id/mu);
   assert.deepEqual(
     [...workflow.slice(0, workflow.indexOf('\npermissions:')).matchAll(/^      ([a-z_]+):$/gmu)].map((m) => m[1]),
@@ -19,6 +22,7 @@ test('the platform workflow matches the Bot run-name, dispatch inputs and five c
     ['Lint', 'Typecheck', 'Node tests', 'Client tests'],
   );
   assert.match(workflow, /  build:\n    name: Build\n    needs: quality/u);
+  assert.match(workflow, /  pr-description:\n    name: PR description\n    if: \$\{\{ inputs\.event_name == 'pull_request' \}\}/u);
   assert.doesNotMatch(workflow, /pull_request_target|^  push:|^  pull_request:/mu);
 });
 
@@ -39,12 +43,14 @@ test('checks the exact head with a fixed application-and-Pro OIDC token revoked 
   assert.ok(framework >= 0 && revoke > framework);
   assert.doesNotMatch(checkout, /continue-on-error|--recursive/u);
   assert.match(checkout.slice(framework), /working-directory: platform[\s\S]*platform-framework\.mjs/u);
-  const pinnedCheckout = checkout.slice(framework, revoke);
+  const pinnedCheckout = checkout.slice(framework, checkout.indexOf('- name:', framework + 1));
   assert.match(pinnedCheckout, /PLATFORM_PRO_SOURCE_TOKEN: \$\{\{ steps\.source-token\.outputs\.token \}\}/u);
-  assert.doesNotMatch(pinnedCheckout, /if:|continue-on-error/u);
+  // Only an explicit framework: 'false' skips it; a failure never does.
+  assert.deepEqual(pinnedCheckout.match(/if: .*/gu), ["if: ${{ inputs.framework != 'false' }}"]);
+  assert.doesNotMatch(pinnedCheckout, /continue-on-error/u);
   assert.doesNotMatch(setup, /SOURCE_TOKEN|source-token/u);
-  assert.equal((workflow.match(/uses: \.\/\.github\/nocobase3\/platform-checkout/gu) ?? []).length, 2);
-  assert.equal((workflow.match(/id-token: write/gu) ?? []).length, 2);
+  assert.equal((workflow.match(/uses: \.\/\.github\/nocobase3\/platform-checkout/gu) ?? []).length, 3);
+  assert.equal((workflow.match(/id-token: write/gu) ?? []).length, 3);
   assert.ok(
     workflow.indexOf('uses: ./.github/nocobase3/platform-checkout') <
       workflow.indexOf('uses: ./.github/nocobase3/platform-setup'),
@@ -66,6 +72,59 @@ test('retains the platform checks, frozen install, Linux target and credential c
   assert.match(setup, /node-version: 24/u);
   assert.equal((workflow.match(/rm -f "\$RUNNER_TEMP\/platform-npmrc"/gu) ?? []).length, 2);
   assert.doesNotMatch(workflow, /secrets\.(?!PRO_NPM_TOKEN)|upload-artifact|actions\/cache|NB_STUDIO_API_KEY/u);
+});
+
+test('PR description saves the description with the token, skips Pro and checks it without a token', () => {
+  const job = workflow.slice(workflow.indexOf('  pr-description:'), workflow.indexOf('\n  quality:'));
+  assert.match(job, /framework: 'false'/u);
+  assert.match(job, /pull-request-body: \$\{\{ runner\.temp \}\}\/pull-request\.json/u);
+  assert.match(job, /node "\$tools\/check-pr-body\.mjs" "\$RUNNER_TEMP\/pull-request\.json"/u);
+  assert.match(job, /refs\/remotes\/origin\/\$TARGET_BRANCH/u);
+  assert.doesNotMatch(job, /secrets\.|platform-setup|pnpm /u);
+  const save = checkout.indexOf('- name: Save the pull request description');
+  const revoke = checkout.indexOf('- name: Revoke the source token');
+  assert.ok(save >= 0 && save < revoke);
+  assert.match(checkout.slice(save, revoke), /if: \$\{\{ inputs\.pull-request-body != '' && inputs\.event-name == 'pull_request' \}\}/u);
+  assert.match(checkout.slice(save, revoke), /repos\/nocobase\/multi-tenant-platform-app\/pulls\/\$PR_NUMBER/u);
+});
+
+test('the PR description fallback skips when no branch has the script and uses the target branch copy otherwise', () => {
+  const job = workflow.slice(workflow.indexOf('  pr-description:'), workflow.indexOf('\n  quality:'));
+  const lines = job.split('\n');
+  const start = lines.findIndex((line) => line.trim() === 'run: |');
+  const indent = lines[start].search(/\S/u) + 2;
+  const script = lines.slice(start + 1).map((line) => line.slice(indent)).join('\n');
+  const run = (setupRepository) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'platform-pr-description-'));
+    const platform = path.join(root, 'platform');
+    const temp = path.join(root, 'temp');
+    mkdirSync(platform);
+    mkdirSync(temp);
+    writeFileSync(path.join(temp, 'pull-request.json'), '{}');
+    const git = (...args) => execFileSync('git', args, { cwd: platform, stdio: 'ignore' });
+    git('init', '-q', '-b', 'feature');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'base');
+    setupRepository(platform, git);
+    return spawnSync('bash', ['-c', script], {
+      cwd: platform,
+      encoding: 'utf8',
+      env: { ...process.env, RUNNER_TEMP: temp, TARGET_BRANCH: 'main' },
+    });
+  };
+  const none = run(() => {});
+  assert.equal(none.status, 0, none.stderr);
+  assert.match(none.stdout, /::notice::Neither this pull request nor main has/u);
+  const target = run((platform, git) => {
+    mkdirSync(path.join(platform, 'scripts/release'), { recursive: true });
+    writeFileSync(path.join(platform, 'scripts/release/check-pr-body.mjs'), 'console.log("target script ran"); process.exitCode = 1;');
+    git('add', '.');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'script');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git('reset', '-q', '--hard', 'HEAD~1');
+  });
+  assert.equal(target.status, 1);
+  assert.match(target.stdout, /predates the platform PR template/u);
+  assert.match(target.stdout, /target script ran/u);
 });
 
 test('the composite shell scripts parse without running them', () => {

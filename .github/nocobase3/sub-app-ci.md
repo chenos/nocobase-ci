@@ -8,9 +8,9 @@ health, deployment infrastructure, timeout policy or organization budget.
 
 - Quality: `multi-tenant-sub-quality.yml`, run prefix `multi-tenant-sub-quality`,
   source/annotation directory `sub-app`, main PRs and pushes.
-- Quality targets: only `chenos/nocobase-ci` and `cgyrock/nocobase-ci`;
-  initial placement, rerequests and refused-dispatch reroutes fail closed outside them.
-  Existing requests remain bound to their saved target/client for polling/cancel.
+- Quality targets: the whole configured CI repository pool, like Studio quality;
+  every pool repository carries this workflow and `PRO_NPM_TOKEN`. Existing requests
+  remain bound to their saved target/client for polling/cancel.
 - Preview: `multi-tenant-sub-preview.yml` in `2013xile/nocobase-ci` only.
   Independent lane, `multi-tenant-sub-app-pr-<number>`, environment `preview`.
 - Five quality Checks: Lint, Typecheck, Node tests, Client tests, Build; Preview
@@ -80,9 +80,9 @@ Cleanup cannot promise execution after a VM is forcibly killed.
    main merge with scoped tests, a real Linux archive and negative variants;
    an earlier PR-head artifact does not verify the merge.
 2. Review the CI change in the authoritative `chenos/nocobase-ci` and fixed
-   Preview `2013xile/nocobase-ci`. After approval, merge and fast-forward only
-   the approved quality copy `cgyrock/nocobase-ci`; never force-push or expand
-   the pool. Check the executed commits and keep shared helpers byte-identical.
+   Preview `2013xile/nocobase-ci`. After approval, merge and push `main` to every
+   pool repository; never force-push. Check the executed commits and keep shared
+   helpers byte-identical.
 3. Affected source PRs merge current main normally and trigger new Bot requests.
    Do not cherry-pick the checker into a maintained PR list, fetch it from another
    branch at runtime, or skip it for old heads. Old heads fail the mandatory command.
@@ -104,8 +104,8 @@ private-package reads were untested. Child Studio settings still used `agent`, w
 no CI Key/reported App or dedicated fixed-CI Secret. Secret metadata or an operator's
 clone/push privilege is not installation/package access evidence.
 
-1. Review external workflow/helper PRs, merge by a person, and normally fast-forward
-   synchronize only the two approved quality copies. No force push or other pools.
+1. Review external workflow/helper PRs, merge by a person, and synchronize `main` to
+   every pool repository (`git push origin main` from the multi-push checkout). No force push.
 2. Verify source Bot App contents/PR read and Checks write, fixed-CI App contents/PR/
    Checks read, and package reads independently for all three executors.
 3. Verify Studio's own Git connection and source commit, then change only child

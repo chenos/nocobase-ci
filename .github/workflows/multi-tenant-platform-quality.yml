@@ -1,5 +1,6 @@
 name: Multi-tenant platform quality
-# This run name and all five job names are the nocobase-bot reporting protocol.
+# This run name and every job name are the nocobase-bot reporting protocol: the five quality checks for every request,
+# and PR description for pull requests.
 run-name: multi-tenant-platform-quality:${{ inputs.event_name == 'pull_request' && format('PR-{0}', inputs.pr_number) || inputs.target_branch }}:${{ inputs.request_id }}
 on:
   workflow_dispatch:
@@ -43,6 +44,60 @@ defaults:
 env:
   NODE_OPTIONS: --max-old-space-size=6144
 jobs:
+  # The pull request's type and trilingual changelog (the platform's PR template), checked by the platform's own
+  # scripts/release/check-pr-body.mjs from the exact head, or, when the head predates that script, from the latest
+  # target branch the checkout fetched; while the target branch has none either, the job passes with a notice.
+  # platform-checkout saves the title and body with the source token, which nocobase-bot gives pull request read access
+  # on the platform repository only, for this job only, and revokes it before the script runs; the script reads the file
+  # and is never given a token. Neither Pro, the framework nor dependencies are needed. The body is read when the job
+  # runs: after editing the description, re-run this job. Preview does not wait for it.
+  pr-description:
+    name: PR description
+    if: ${{ inputs.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out trusted CI helpers
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/nocobase3
+      - uses: ./.github/nocobase3/platform-checkout
+        with:
+          job: PR description
+          request-id: ${{ inputs.request_id }}
+          event-name: ${{ inputs.event_name }}
+          head-sha: ${{ inputs.head_sha }}
+          base-sha: ${{ inputs.base_sha }}
+          target-branch: ${{ inputs.target_branch }}
+          pr-number: ${{ inputs.pr_number }}
+          skip-label: ${{ inputs.skip_label }}
+          framework: 'false'
+          pull-request-body: ${{ runner.temp }}/pull-request.json
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check the pull request description
+        working-directory: platform
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          set -euo pipefail
+          tools=scripts/release
+          if [ ! -f "$tools/check-pr-body.mjs" ]; then
+            tools="$RUNNER_TEMP/target-release-scripts"
+            mkdir -p "$tools"
+            if ! git archive "refs/remotes/origin/$TARGET_BRANCH" scripts/release 2>/dev/null | tar -x -C "$tools" --strip-components=2 || [ ! -f "$tools/check-pr-body.mjs" ]; then
+              echo "::notice::Neither this pull request nor $TARGET_BRANCH has scripts/release/check-pr-body.mjs yet, so the description is not checked."
+              exit 0
+            fi
+            echo "::notice::This branch predates the platform PR template; the description is checked with $TARGET_BRANCH's scripts/release. Merge or rebase the latest $TARGET_BRANCH to get the template, the scripts and .agents/rules/pull-requests.md."
+          fi
+          node "$tools/check-pr-body.mjs" "$RUNNER_TEMP/pull-request.json"
   quality:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
