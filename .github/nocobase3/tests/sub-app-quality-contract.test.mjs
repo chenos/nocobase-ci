@@ -75,3 +75,13 @@ test('the composite shell scripts parse without running them', () => {
 test('Node 24 is selected before the declared pnpm version is installed', () => {
   assert.ok(setup.indexOf('uses: actions/setup-node@v4') < setup.indexOf('uses: pnpm/action-setup@v4'));
 });
+
+test('requires project checks after the build and credential removal, before archive disposal', () => {
+  const build = workflow.slice(workflow.indexOf('\n  build:'));
+  const gate = 'run: bash .github/nocobase3/check-sub-app-archive.sh sub-app';
+  assert.ok(build.includes(gate));
+  assert.ok(build.indexOf('pnpm build --target') < build.indexOf(gate));
+  assert.ok(build.indexOf('Remove private package credentials') < build.indexOf(gate));
+  assert.ok(build.indexOf(gate) < build.indexOf('Discard the private archive'));
+  assert.doesNotMatch(build, /continue-on-error|--if-present/u);
+});
