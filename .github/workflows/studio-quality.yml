@@ -6,10 +6,11 @@ run-name: studio-quality:${{ inputs.event_name == 'pull_request' && format('PR-{
 # The checks of the private nocobase/studio that need no secret, dispatched by nocobase-bot (docs/ci-forwarding.md there)
 # to a repository of the CI repository pool, which mirrors each job below as a check run of the same name on
 # nocobase/studio. The job names are that protocol: `Submodule pointer`, `Lint`, `Typecheck`, `Test`, `API document` and
-# `CLI reference` for every request, and `PR description` and `Studio e2e` for pull requests. Studio's `Preview` and
-# `Dist`, which need the secrets of 2013xile/nocobase-ci, stay in its studio-ci.yml.
+# `CLI reference` for every request, and `PR description`, `Studio e2e` and `Installer smoke` for pull requests. Studio's
+# `Preview` and `Dist`, which need the secrets of 2013xile/nocobase-ci, stay in its studio-ci.yml.
 #
-# This repository keeps no secret. Each job checks Studio out with `.github/nocobase3/studio-checkout`, which proves to
+# This repository keeps one secret, PRO_NPM_TOKEN, which reads the @nocobase packages of pkg-v3.nocobase.com for the
+# jobs that install Studio and is removed once they have. Each job checks Studio out with `.github/nocobase3/studio-checkout`, which proves to
 # nocobase-bot with the job's OIDC token that it is a run the bot dispatched and gets a token that can only read
 # nocobase/studio, once per job and run attempt, and revokes it before any of Studio's code runs. The helpers under
 # `.github/nocobase3/` are checked out from this repository, never from the forwarded source.
@@ -445,6 +446,147 @@ jobs:
           path: studio/test-results
           if-no-files-found: ignore
           retention-days: 3
+
+  # The one-command installer's smoke test (scripts/get-studio/smoke.mjs and "Smoke test" in its README): the pull
+  # request's Studio CE for linux/amd64, built as the release builds it, loaded into Docker and installed for real by the
+  # pull request's installer, which is then run again and uninstalled. It catches a Studio change that breaks the
+  # installer, such as a framework update that makes Studio refuse one of its requests, before it merges; the release
+  # runs the same test again before it tags anything. It runs beside the other jobs and takes well under `Test` and
+  # `Studio e2e`, so it does not lengthen the run. `pnpm build:image` makes its own checkout of the commit and fetches the
+  # committed framework pointer itself, so this checkout needs no submodule and no framework branch of the same name is
+  # used. A pull request that changes nothing the installer or the image depends on, or whose source has no smoke test
+  # yet, passes at once.
+  installer-smoke:
+    name: Installer smoke
+    if: ${{ inputs.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 60
+    env:
+      # The build typechecks Studio and the framework together, which needs more than Node's default heap.
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - name: Check out trusted CI helpers
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/nocobase3
+
+      - name: Check out fixed source snapshot
+        uses: ./.github/nocobase3/studio-checkout
+        with:
+          path: studio
+          job: Installer smoke
+          request-id: ${{ inputs.request_id }}
+          event-name: ${{ inputs.event_name }}
+          head-sha: ${{ inputs.head_sha }}
+          base-sha: ${{ inputs.base_sha }}
+          target-branch: ${{ inputs.target_branch }}
+          pr-number: ${{ inputs.pr_number }}
+          skip-label: ${{ inputs.skip_label }}
+          submodules: 'false'
+
+      - name: Decide whether to run the smoke test
+        id: gate
+        working-directory: studio
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+        run: |
+          skip() {
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "### Installer smoke skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "$1" >> "$GITHUB_STEP_SUMMARY"
+            echo "Installer smoke skipped: $1"
+          }
+          if [ ! -f scripts/get-studio/smoke.mjs ]; then
+            skip 'The source has no scripts/get-studio/smoke.mjs.'
+            exit 0
+          fi
+          base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          changed=$(git diff --name-only "$base" "$HEAD_SHA" \
+            | grep -E '^(vendor/nocobase3$|scripts/get-studio/|server/|database/|packages/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.pnpmfile\.cjs$|Dockerfile|scripts/(build-image|prepare-edition|check-image-edition|edition-composition|sync-nocobase3)\.mjs$)' \
+            || true)
+          if [ -z "$changed" ]; then
+            skip 'It changes nothing the installer or the Studio CE image depends on.'
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Set up pnpm
+        if: ${{ steps.gate.outputs.skip != 'true' }}
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: studio/package.json
+          run_install: false
+
+      - name: Set up Node.js
+        if: ${{ steps.gate.outputs.skip != 'true' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Configure private npm read access
+        if: ${{ steps.gate.outputs.skip != 'true' }}
+        env:
+          PRO_NPM_TOKEN: ${{ secrets.PRO_NPM_TOKEN }}
+        run: |
+          if [ -z "$PRO_NPM_TOKEN" ]; then
+            echo "::error::PRO_NPM_TOKEN must grant read access to pkg-v3.nocobase.com."
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' \
+            '@nocobase:registry=https://pkg-v3.nocobase.com/' \
+            "//pkg-v3.nocobase.com/:_authToken=$PRO_NPM_TOKEN" \
+            > "$RUNNER_TEMP/studio-npmrc"
+
+      # The release's own build of an edition: an isolated checkout of the commit, a frozen install, dist/ and the
+      # Dockerfile in RUNNER_TEMP/studio-image.
+      - name: Build Studio CE dist
+        if: ${{ steps.gate.outputs.skip != 'true' }}
+        working-directory: studio
+        env:
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/studio-npmrc
+          TMPDIR: ${{ runner.temp }}
+        run: pnpm build:image --edition studio-ce --target linux-x64 --source-ref HEAD --out "$RUNNER_TEMP/studio-image"
+
+      - name: Remove private npm credentials
+        if: ${{ always() }}
+        run: rm -f "$RUNNER_TEMP/studio-npmrc"
+
+      - name: Set up Docker Buildx
+        if: ${{ steps.gate.outputs.skip != 'true' }}
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the Studio CE image
+        if: ${{ steps.gate.outputs.skip != 'true' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/studio-image
+          file: ${{ runner.temp }}/studio-image/Dockerfile
+          platforms: linux/amd64
+          build-args: |
+            DIST=prebuilt
+            EDITION=studio-ce
+            SOURCE_REVISION=${{ inputs.head_sha }}
+          load: true
+          tags: studio-ce-smoke:pr-${{ inputs.pr_number }}
+          provenance: false
+          sbom: false
+
+      # NODE_OPTIONS is the build's; the installer's own Node.js processes need no larger heap.
+      - name: Run the installer smoke test
+        if: ${{ steps.gate.outputs.skip != 'true' }}
+        working-directory: studio
+        timeout-minutes: 30
+        env:
+          CI: true
+          NODE_OPTIONS: ''
+          STUDIO_IMAGE: studio-ce-smoke:pr-${{ inputs.pr_number }}
+        run: node scripts/get-studio/smoke.mjs
 
   # Fills the cache `Studio e2e` restores, for the next request on the same framework commit, when this one missed it.
   # Trusted: it never checks Studio out and runs none of its code. It takes the framework commit and package names

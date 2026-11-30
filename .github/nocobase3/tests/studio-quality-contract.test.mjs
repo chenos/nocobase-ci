@@ -10,7 +10,7 @@ const checkout = readFileSync(path.join(root, '.github/nocobase3/studio-checkout
 
 // The check names nocobase-bot mirrors onto nocobase/studio from this workflow (STUDIO_POOLED_CHECK_NAMES there), which
 // are also the jobs it hands a nocobase/studio token to.
-const expectedJobs = ['Submodule pointer', 'PR description', 'Lint', 'Typecheck', 'Test', 'API document', 'CLI reference', 'Studio e2e'];
+const expectedJobs = ['Submodule pointer', 'PR description', 'Lint', 'Typecheck', 'Test', 'API document', 'CLI reference', 'Studio e2e', 'Installer smoke'];
 
 function job(id) {
   const start = workflow.indexOf(`\n  ${id}:\n`);
@@ -37,10 +37,10 @@ test('names its runs as nocobase-bot finds them, and takes the forwarded inputs 
   }
 });
 
-test('keeps the check job names, with PR description and Studio e2e for pull requests only', () => {
+test('keeps the check job names, with PR description, Studio e2e and Installer smoke for pull requests only', () => {
   // `Framework build cache` is not a check: nocobase-bot mirrors only the names it expects.
   assert.deepEqual(jobNames(), [...expectedJobs, 'Framework build cache']);
-  for (const id of ['pr-description', 'e2e']) {
+  for (const id of ['pr-description', 'e2e', 'installer-smoke']) {
     assert.match(job(id), /if: \$\{\{ inputs\.event_name == 'pull_request' \}\}/u, id);
   }
   assert.doesNotMatch(workflow, /name: (Preview|Dist)\n/u);
@@ -50,7 +50,13 @@ test('holds no secret, and checks Studio out with a token each job asks nocobase
   assert.doesNotMatch(workflow, /secrets\.(?!PRO_NPM_TOKEN)|vars\./u);
   assert.doesNotMatch(checkout, /secrets\.|vars\.|private-key|create-github-app-token/u);
   assert.match(workflow, /^permissions:\n  contents: read\n/mu);
-  const jobs = { submodule: 'Submodule pointer', 'pr-description': 'PR description', check: '${{ matrix.name }}', e2e: 'Studio e2e' };
+  const jobs = {
+    submodule: 'Submodule pointer',
+    'pr-description': 'PR description',
+    check: '${{ matrix.name }}',
+    e2e: 'Studio e2e',
+    'installer-smoke': 'Installer smoke',
+  };
   for (const [id, name] of Object.entries(jobs)) {
     const source = job(id);
     assert.match(source, /    permissions:\n      contents: read\n      id-token: write\n/u, id);
@@ -60,7 +66,7 @@ test('holds no secret, and checks Studio out with a token each job asks nocobase
     // The helpers come from this repository, at the commit the run was dispatched from.
     assert.doesNotMatch(source.slice(0, studio), /repository:/u, id);
   }
-  assert.equal([...workflow.matchAll(/uses: \.\/\.github\/nocobase3\/studio-checkout\n/gu)].length, 4);
+  assert.equal([...workflow.matchAll(/uses: \.\/\.github\/nocobase3\/studio-checkout\n/gu)].length, 5);
 });
 
 test('revokes the source token after checking out, before any step of the workflow runs Studio code', () => {
@@ -167,4 +173,19 @@ test('checks Chromium before building and runs flows in the same browser contain
   assert.match(cache, /studio-framework-dist-v2-noble-x64-node/u);
   const key = readFileSync(new URL('../framework-packages.mjs', import.meta.url), 'utf8');
   assert.match(key, /studio-framework-dist-v2-noble-x64-node/u);
+});
+
+test("Installer smoke installs the pull request's own Studio CE build with its own installer, beside the other jobs", () => {
+  const source = job('installer-smoke');
+  // Its own job, waiting for none, so it runs in parallel with Test and Studio e2e.
+  assert.doesNotMatch(source, /^    needs:/mu);
+  assert.match(source, /\n          submodules: 'false'\n/u);
+  assert.match(source, /run: pnpm build:image --edition studio-ce --target linux-x64 --source-ref HEAD --out "\$RUNNER_TEMP\/studio-image"\n/u);
+  assert.match(source, /load: true\n          tags: studio-ce-smoke:pr-\$\{\{ inputs\.pr_number \}\}\n/u);
+  assert.match(source, /STUDIO_IMAGE: studio-ce-smoke:pr-\$\{\{ inputs\.pr_number \}\}\n        run: node scripts\/get-studio\/smoke\.mjs\n/u);
+  // It builds and runs locally: no registry, no push, no upload, no cache.
+  assert.doesNotMatch(source, /docker\/login-action|push: true|^\s+outputs:|upload-artifact|actions\/cache/mu);
+  const gate = source.indexOf('      - name: Decide whether to run the smoke test\n');
+  assert.ok(source.indexOf('uses: ./.github/nocobase3/studio-checkout') < gate);
+  assert.ok(gate < source.indexOf('      - name: Configure private npm read access\n'));
 });
