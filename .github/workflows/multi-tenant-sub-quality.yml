@@ -117,12 +117,12 @@ jobs:
       - name: Validate the Linux archive build
         working-directory: sub-app
         run: pnpm build --target linux-x64 --node-version 24 --tar
-      - name: Verify archive identity, target and declared Portal packages
-        run: python3 .github/nocobase3/validate-sub-app-archive.py sub-app
+      - name: Remove private package credentials
+        if: ${{ always() }}
+        run: rm -f "$RUNNER_TEMP/sub-app-npmrc"
+      - name: Verify archive safety and project-owned Portal checks
+        run: bash .github/nocobase3/check-sub-app-archive.sh sub-app
       - name: Discard the private archive
         if: ${{ always() }}
         run: rm -f sub-app/storage/exports/dist.tar.gz
       # Public CI: never upload private source, archives or test output, and never cache this application.
-      - name: Remove private package credentials
-        if: ${{ always() }}
-        run: rm -f "$RUNNER_TEMP/sub-app-npmrc"
