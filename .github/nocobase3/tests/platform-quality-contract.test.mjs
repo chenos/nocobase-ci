@@ -19,9 +19,14 @@ test('the platform workflow matches the Bot run-name, dispatch inputs and check 
   );
   assert.deepEqual(
     [...workflow.matchAll(/^          - name: (.+)$/gmu)].map((m) => m[1]),
-    ['Lint', 'Typecheck', 'Node tests', 'Client tests'],
+    ['Lint', 'Typecheck', 'Client tests'],
   );
-  assert.match(workflow, /  build:\n    name: Build\n    needs: quality/u);
+  // Node tests is the aggregate of two shards: the Bot grants each shard by its exact job name and reports `Node tests`.
+  assert.match(workflow, /  node-test-shards:\n    name: Node shard \$\{\{ matrix\.index \}\}\/2\n/u);
+  assert.match(workflow, /      fail-fast: false\n      matrix:\n        index: \[1, 2\]/u);
+  assert.match(workflow, /          job: Node shard \$\{\{ matrix\.index \}\}\/2\n/u);
+  assert.match(workflow, /  node-tests:\n    name: Node tests\n    needs: node-test-shards\n    if: \$\{\{ always\(\) \}\}/u);
+  assert.match(workflow, /  build:\n    name: Build\n    needs: \[quality, node-tests\]/u);
   assert.match(workflow, /  pr-description:\n    name: PR description\n    if: \$\{\{ inputs\.event_name == 'pull_request' \}\}/u);
   assert.doesNotMatch(workflow, /pull_request_target|^  push:|^  pull_request:/mu);
 });
@@ -49,8 +54,8 @@ test('checks the exact head with a fixed application-and-Pro OIDC token revoked 
   assert.deepEqual(pinnedCheckout.match(/if: .*/gu), ["if: ${{ inputs.framework != 'false' }}"]);
   assert.doesNotMatch(pinnedCheckout, /continue-on-error/u);
   assert.doesNotMatch(setup, /SOURCE_TOKEN|source-token/u);
-  assert.equal((workflow.match(/uses: \.\/\.github\/nocobase3\/platform-checkout/gu) ?? []).length, 3);
-  assert.equal((workflow.match(/id-token: write/gu) ?? []).length, 3);
+  assert.equal((workflow.match(/uses: \.\/\.github\/nocobase3\/platform-checkout/gu) ?? []).length, 4);
+  assert.equal((workflow.match(/id-token: write/gu) ?? []).length, 4);
   assert.ok(
     workflow.indexOf('uses: ./.github/nocobase3/platform-checkout') <
       workflow.indexOf('uses: ./.github/nocobase3/platform-setup'),
@@ -61,7 +66,7 @@ test('retains the platform checks, frozen install, Linux target and credential c
   for (const command of [
     'pnpm lint && pnpm format:check',
     'pnpm typecheck',
-    'pnpm check:packages && pnpm exec vitest run --project node --maxWorkers=1 --passWithNoTests=false',
+    'pnpm exec vitest run --project node --maxWorkers=1 --passWithNoTests=false --shard="$SHARD"',
     'pnpm exec vitest run --project client --maxWorkers=2 --passWithNoTests=false',
     'pnpm build --target linux-x64 --node-version 24 --tar',
   ])
@@ -70,7 +75,8 @@ test('retains the platform checks, frozen install, Linux target and credential c
   assert.match(setup, /umask 077/u);
   assert.match(setup, /package_json_file: platform\/package.json/u);
   assert.match(setup, /node-version: 24/u);
-  assert.equal((workflow.match(/rm -f "\$RUNNER_TEMP\/platform-npmrc"/gu) ?? []).length, 2);
+  assert.match(workflow, /pnpm check:packages\n/u);
+  assert.equal((workflow.match(/rm -f "\$RUNNER_TEMP\/platform-npmrc"/gu) ?? []).length, 3);
   assert.doesNotMatch(workflow, /secrets\.(?!PRO_NPM_TOKEN)|upload-artifact|actions\/cache|NB_STUDIO_API_KEY/u);
 });
 
