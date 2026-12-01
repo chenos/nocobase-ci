@@ -113,8 +113,6 @@ jobs:
             command: pnpm lint && pnpm format:check
           - name: Typecheck
             command: pnpm typecheck
-          - name: Node tests
-            command: pnpm check:packages && pnpm exec vitest run --project node --maxWorkers=1 --passWithNoTests=false
           - name: Client tests
             command: pnpm exec vitest run --project client --maxWorkers=2 --passWithNoTests=false
     steps:
@@ -142,9 +140,116 @@ jobs:
       - name: Remove private package credentials
         if: ${{ always() }}
         run: rm -f "$RUNNER_TEMP/platform-npmrc"
+  node-test-shards:
+    name: Node shard ${{ matrix.index }}/2
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [1, 2]
+    env:
+      SHARD: ${{ matrix.index }}/2
+    outputs:
+      shard_1: ${{ steps.complete.outputs.shard_1 }}
+      shard_2: ${{ steps.complete.outputs.shard_2 }}
+    steps:
+      - name: Check out trusted CI helpers
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/nocobase3
+      - uses: ./.github/nocobase3/platform-checkout
+        with:
+          # The Bot validates the exact active job name and issues one grant per job and attempt.
+          # Enable these two grant names in the Bot before rolling out this workflow to the pool.
+          job: Node shard ${{ matrix.index }}/2
+          request-id: ${{ inputs.request_id }}
+          event-name: ${{ inputs.event_name }}
+          head-sha: ${{ inputs.head_sha }}
+          base-sha: ${{ inputs.base_sha }}
+          target-branch: ${{ inputs.target_branch }}
+          pr-number: ${{ inputs.pr_number }}
+          skip-label: ${{ inputs.skip_label }}
+      - uses: ./.github/nocobase3/platform-setup
+        with:
+          npm-token: ${{ secrets.PRO_NPM_TOKEN }}
+      - name: Run Node tests
+        id: test
+        working-directory: platform
+        run: |
+          set -euo pipefail
+          if [ "$(node -p 'require("./package.json").scripts.test')" != 'vitest run' ]; then
+            echo '::error::The platform test script changed. Update the Node and Client CI commands to match it.'
+            exit 1
+          fi
+          export TMPDIR="$RUNNER_TEMP/platform-node-tests/tmp"
+          export TMP="$TMPDIR" TEMP="$TMPDIR"
+          export NOCOBASE_TEST_DB_SQLITE_DIRECTORY="$RUNNER_TEMP/platform-node-tests/sqlite"
+          mkdir -p "$TMPDIR" "$NOCOBASE_TEST_DB_SQLITE_DIRECTORY"
+          pnpm check:packages
+          pnpm exec vitest run --project node --maxWorkers=1 --passWithNoTests=false --shard="$SHARD" \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/platform-node-tests/results.json"
+      - name: Record successful execution
+        id: complete
+        if: ${{ steps.test.outcome == 'success' }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync } from 'node:fs';
+
+          const match = /^([12])\/2$/u.exec(process.env.SHARD);
+          const report = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/platform-node-tests/results.json', 'utf8'));
+          const files = report.testResults.length;
+          const { numPassedTests: passed, numPendingTests: skipped, numTodoTests: todo } = report;
+          if (!match || report.success !== true || !files || !Number.isSafeInteger(passed) || passed < 1) {
+            throw new Error('A successful shard must run at least one Node test.');
+          }
+          const summary = { shard: match[0], files, passed, skipped, todo };
+          appendFileSync(process.env.GITHUB_OUTPUT, `shard_${match[1]}=${JSON.stringify(summary)}\n`);
+          NODE
+      - name: Remove private package credentials
+        if: ${{ always() }}
+        run: rm -f "$RUNNER_TEMP/platform-npmrc"
+  node-tests:
+    name: Node tests
+    needs: node-test-shards
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify all expected Node shards
+        env:
+          MATRIX_RESULT: ${{ needs.node-test-shards.result }}
+          SHARD_1: ${{ needs.node-test-shards.outputs.shard_1 }}
+          SHARD_2: ${{ needs.node-test-shards.outputs.shard_2 }}
+        run: |
+          node --input-type=module <<'NODE'
+          const validCount = (count, min) => Number.isSafeInteger(count) && count >= min;
+          const summaries = [process.env.SHARD_1, process.env.SHARD_2].map((value, index) => {
+            const expected = `${index + 1}/2`;
+            if (!value) {
+              console.log(`Shard ${expected}: no successful test result.`);
+              return null;
+            }
+            const summary = JSON.parse(value);
+            if (summary.shard !== expected || !validCount(summary.files, 1) || !validCount(summary.passed, 1) ||
+                !validCount(summary.skipped, 0) || !validCount(summary.todo, 0)) {
+              throw new Error(`Invalid summary for Node shard ${expected}.`);
+            }
+            console.log(`Shard ${expected}: ${summary.files} files, ${summary.passed} passed, ${summary.skipped} skipped, ${summary.todo} todo.`);
+            return summary;
+          });
+          if (process.env.MATRIX_RESULT !== 'success' || summaries.includes(null)) {
+            throw new Error(`Both expected Node shards must succeed (matrix: ${process.env.MATRIX_RESULT || 'missing'}).`);
+          }
+          NODE
   build:
     name: Build
-    needs: quality
+    needs: [quality, node-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
