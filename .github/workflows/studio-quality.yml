@@ -9,6 +9,13 @@ run-name: studio-quality:${{ inputs.event_name == 'pull_request' && format('PR-{
 # `CLI reference` for every request, and `PR description`, `Studio e2e` and `Installer smoke` for pull requests. Studio's
 # `Preview` and `Dist`, which need the secrets of 2013xile/nocobase-ci, stay in its studio-ci.yml.
 #
+# `Test` and `Studio e2e` each used all four cores of one runner for over twenty minutes, so both are split over several
+# runners: `Test (1/4)` to `Test (4/4)` and `Test (builds and PostgreSQL)`, and `Studio e2e (1/4)` to `Studio e2e (4/4)`.
+# Those names are part of the protocol too: nocobase-bot hands each a source token under its exact name
+# (STUDIO_TEST_PART_JOB_NAMES and STUDIO_E2E_SHARD_JOB_NAMES there) and reports them through the `Test` and `Studio e2e`
+# jobs, which only pass when every one of their parts did. Changing a name or a shard count is a change to both
+# repositories, the bot's first.
+#
 # This repository keeps one secret, PRO_NPM_TOKEN, which reads the @nocobase packages of pkg-v3.nocobase.com for the
 # jobs that install Studio and is removed once they have. Each job checks Studio out with `.github/nocobase3/studio-checkout`, which proves to
 # nocobase-bot with the job's OIDC token that it is a run the bot dispatched and gets a token that can only read
@@ -209,14 +216,6 @@ jobs:
           # The client, the Node tooling and the server tsconfigs.
           - name: Typecheck
             run: pnpm typecheck
-          # Vitest over tests/**; no build and no browser. Then the queries Studio runs against PostgreSQL in production,
-          # on a disposable PostgreSQL the script starts in Docker (`test:releases:postgres`); a branch without the
-          # script skips it.
-          - name: Test
-            run: >-
-              pnpm test &&
-              if node -e "process.exit(require('./package.json').scripts?.['test:releases:postgres'] ? 0 : 1)";
-              then pnpm test:releases:postgres; else echo 'No test:releases:postgres script; PostgreSQL queries not checked.'; fi
           # Starts Studio on SQLite test databases with the framework's check; no build needed.
           - name: API document
             run: pnpm openapi:check
@@ -294,12 +293,150 @@ jobs:
         if: ${{ always() }}
         run: rm -f "$RUNNER_TEMP/studio-npmrc"
 
+  # What Studio's `pnpm test` runs, over five runners. Vitest over tests/** (no build and no browser) in four shards,
+  # each with the runner's four workers: Vitest assigns a file to a shard by the hash of its path, so the shards are
+  # disjoint and together run every file. The fifth runs what `pnpm test` runs before Vitest, the edition build tests
+  # (`test:editions:build`), and then the queries Studio runs against PostgreSQL in production, on a disposable PostgreSQL
+  # the script starts in Docker (`test:releases:postgres`); a branch without one of those scripts skips it. A stage added
+  # to Studio's `pnpm test` must be added here.
+  test-part:
+    name: Test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 45
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [1/4, 2/4, 3/4, 4/4, builds and PostgreSQL]
+    steps:
+      - name: Check out trusted CI helpers
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/nocobase3
+
+      - name: Check out fixed source snapshot
+        uses: ./.github/nocobase3/studio-checkout
+        with:
+          path: studio
+          job: Test (${{ matrix.name }})
+          request-id: ${{ inputs.request_id }}
+          event-name: ${{ inputs.event_name }}
+          head-sha: ${{ inputs.head_sha }}
+          base-sha: ${{ inputs.base_sha }}
+          target-branch: ${{ inputs.target_branch }}
+          pr-number: ${{ inputs.pr_number }}
+          skip-label: ${{ inputs.skip_label }}
+          # Only the committed framework pointer; the framework's history is for `Submodule pointer`.
+          submodules: shallow
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: studio/package.json
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Choose the framework
+        id: framework
+        uses: ./.github/nocobase3/studio-framework
+        with:
+          head-ref: ${{ inputs.head_ref }}
+          github-token: ${{ github.token }}
+
+      - name: Configure private npm read access
+        env:
+          PRO_NPM_TOKEN: ${{ secrets.PRO_NPM_TOKEN }}
+        run: |
+          if [ -z "$PRO_NPM_TOKEN" ]; then
+            echo "::error::PRO_NPM_TOKEN must grant read access to pkg-v3.nocobase.com."
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' \
+            '@nocobase:registry=https://pkg-v3.nocobase.com/' \
+            "//pkg-v3.nocobase.com/:_authToken=$PRO_NPM_TOKEN" \
+            > "$RUNNER_TEMP/studio-npmrc"
+
+      - name: Install dependencies
+        working-directory: studio
+        env:
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/studio-npmrc
+          INSTALL_FLAG: ${{ steps.framework.outputs.install-flag }}
+        run: pnpm install "$INSTALL_FLAG"
+
+      # A branch from before scripts/test-vitest.mjs, which chooses the worker count, runs Vitest itself.
+      - name: Test
+        working-directory: studio
+        env:
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/studio-npmrc
+          PART: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          case "$PART" in
+            */4)
+              if [ -f scripts/test-vitest.mjs ]; then
+                node scripts/test-vitest.mjs "--shard=$PART"
+              else
+                pnpm exec vitest run "--shard=$PART"
+              fi
+              ;;
+            *)
+              for script in test:editions:build test:releases:postgres; do
+                if node -e "process.exit(require('./package.json').scripts?.[process.argv[1]] ? 0 : 1)" "$script"; then
+                  pnpm "$script"
+                else
+                  echo "No $script script; not checked."
+                fi
+              done
+              ;;
+          esac
+
+      - name: Remove private npm credentials
+        if: ${{ always() }}
+        run: rm -f "$RUNNER_TEMP/studio-npmrc"
+
+  # The check nocobase-bot reports: passes only when every part of `Test` passed, and fails for a failed, cancelled,
+  # skipped or missing one. It checks nothing out and asks for no token.
+  test:
+    name: Test
+    needs: test-part
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify every part of Test
+        env:
+          RESULT: ${{ needs.test-part.result }}
+        run: |
+          if [ "$RESULT" != success ]; then
+            echo "::error::One or more parts of Test concluded with $RESULT."
+            exit 1
+          fi
+
   # Studio's browser tests (docs/e2e.md in nocobase/studio) against a throwaway Studio the tests start from the build
   # (dist/server/standalone.js), on SQLite with the demo data and a local mock model. Only the build needs a private package read token: the server and the
   # model are local, and nothing reaches GitHub or a model provider.
-  e2e:
-    name: Studio e2e
+  #
+  # Four Playwright shards, each on its own runner with four workers. Every shard builds Studio itself: this repository
+  # is public, so the build is never uploaded for the others to share. Playwright divides the test files in order, so
+  # the shards are disjoint and together run every flow; the one-test `push` phase runs in the first shard and is empty
+  # in the others.
+  e2e-shard:
+    name: Studio e2e (${{ matrix.shard }}/4)
     if: ${{ inputs.event_name == 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     # Match the Noble browser container, including native modules built on the host.
     runs-on: ubuntu-24.04
     permissions:
@@ -310,6 +447,7 @@ jobs:
       # The build typechecks Studio and the framework together, which needs more than Node's default heap.
       NODE_OPTIONS: --max-old-space-size=6144
     # What `Framework build cache` needs to fill the cache for the next request; named before any of Studio's code runs.
+    # Every shard names the same commit, packages and key.
     outputs:
       framework-sha: ${{ steps.framework.outputs.sha }}
       framework-packages: ${{ steps.framework-build.outputs.packages }}
@@ -326,7 +464,7 @@ jobs:
         uses: ./.github/nocobase3/studio-checkout
         with:
           path: studio
-          job: Studio e2e
+          job: Studio e2e (${{ matrix.shard }}/4)
           request-id: ${{ inputs.request_id }}
           event-name: ${{ inputs.event_name }}
           head-sha: ${{ inputs.head_sha }}
@@ -431,10 +569,12 @@ jobs:
         if: ${{ always() }}
         run: rm -f "$RUNNER_TEMP/studio-npmrc"
 
-      # The `e2e` Playwright project: every flow in e2e/*.test.ts, the phone flows at iPhone 13 size.
+      # The `e2e` Playwright project: this shard's flows of e2e/*.test.ts, the phone flows at iPhone 13 size.
       - name: Flows
         working-directory: studio
-        run: ../.github/nocobase3/run-studio-browser.sh "$PWD" pnpm test:e2e
+        env:
+          SHARD: ${{ matrix.shard }}/4
+        run: ../.github/nocobase3/run-studio-browser.sh "$PWD" pnpm test:e2e "--shard=$SHARD"
 
       # The flows' traces and failure screenshots. The `screenshots` Playwright project (`pnpm test:screenshots`)
       # asserts nothing beyond page errors and is not run on pull requests; run it locally when a change needs it.
@@ -442,17 +582,35 @@ jobs:
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
-          name: studio-e2e-results
+          name: studio-e2e-results-${{ matrix.shard }}
           path: studio/test-results
           if-no-files-found: ignore
           retention-days: 3
+
+  # The check nocobase-bot reports: passes only when every shard of `Studio e2e` passed, and fails for a failed,
+  # cancelled, skipped or missing one. It checks nothing out and asks for no token.
+  e2e:
+    name: Studio e2e
+    needs: e2e-shard
+    if: ${{ always() && inputs.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify every shard of Studio e2e
+        env:
+          RESULT: ${{ needs.e2e-shard.result }}
+        run: |
+          if [ "$RESULT" != success ]; then
+            echo "::error::One or more shards of Studio e2e concluded with $RESULT."
+            exit 1
+          fi
 
   # The one-command installer's smoke test (scripts/get-studio/smoke.mjs and "Smoke test" in its README): the pull
   # request's Studio CE for linux/amd64, built as the release builds it, loaded into Docker and installed for real by the
   # pull request's installer, which is then run again and uninstalled. It catches a Studio change that breaks the
   # installer, such as a framework update that makes Studio refuse one of its requests, before it merges; the release
-  # runs the same test again before it tags anything. It runs beside the other jobs and takes well under `Test` and
-  # `Studio e2e`, so it does not lengthen the run. `pnpm build:image` makes its own checkout of the commit and fetches the
+  # runs the same test again before it tags anything. It runs beside the other jobs and takes no longer than `Test`
+  # and `Studio e2e`, so it does not lengthen the run. `pnpm build:image` makes its own checkout of the commit and fetches the
   # committed framework pointer itself, so this checkout needs no submodule and no framework branch of the same name is
   # used. A pull request that changes nothing the installer or the image depends on, or whose source has no smoke test
   # yet, passes at once.
@@ -595,8 +753,8 @@ jobs:
   # Not a check of nocobase/studio: nocobase-bot mirrors only the jobs it expects, so its outcome is visible here only.
   framework-cache:
     name: Framework build cache
-    needs: e2e
-    if: ${{ always() && inputs.event_name == 'pull_request' && needs.e2e.outputs.framework-key != '' && needs.e2e.outputs.framework-cached != 'true' }}
+    needs: e2e-shard
+    if: ${{ always() && inputs.event_name == 'pull_request' && needs.e2e-shard.outputs.framework-key != '' && needs.e2e-shard.outputs.framework-cached != 'true' }}
     # Match the Noble browser container, including native modules built on the host.
     runs-on: ubuntu-24.04
     permissions:
@@ -620,9 +778,9 @@ jobs:
       - name: Check the request
         id: request
         env:
-          FRAMEWORK_SHA: ${{ needs.e2e.outputs.framework-sha }}
-          PACKAGES: ${{ needs.e2e.outputs.framework-packages }}
-          KEY: ${{ needs.e2e.outputs.framework-key }}
+          FRAMEWORK_SHA: ${{ needs.e2e-shard.outputs.framework-sha }}
+          PACKAGES: ${{ needs.e2e-shard.outputs.framework-packages }}
+          KEY: ${{ needs.e2e-shard.outputs.framework-key }}
         run: |
           set -euo pipefail
           [[ "$FRAMEWORK_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid framework commit."; exit 1; }
@@ -648,7 +806,7 @@ jobs:
       - name: Check out the framework
         if: ${{ steps.lookup.outputs.cache-hit != 'true' }}
         env:
-          FRAMEWORK_SHA: ${{ needs.e2e.outputs.framework-sha }}
+          FRAMEWORK_SHA: ${{ needs.e2e-shard.outputs.framework-sha }}
         run: |
           set -euo pipefail
           mkdir -p studio/vendor/nocobase3
@@ -668,7 +826,7 @@ jobs:
         if: ${{ steps.lookup.outputs.cache-hit != 'true' }}
         working-directory: studio/vendor/nocobase3
         env:
-          PACKAGES: ${{ needs.e2e.outputs.framework-packages }}
+          PACKAGES: ${{ needs.e2e-shard.outputs.framework-packages }}
         run: |
           set -euo pipefail
           pnpm install --frozen-lockfile
