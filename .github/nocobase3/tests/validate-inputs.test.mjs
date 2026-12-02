@@ -124,5 +124,5 @@ test('accepts an absent, true, shallow or false submodules flag and rejects anyt
 test('allows the platform on main only, without admitting a child or another namespace', () => {
   assert.doesNotThrow(() => validateInputs({ ...validPullRequest, repository: 'multi-tenant-platform-app', targetBranch: 'main', checkoutPath: 'platform' }));
   assert.throws(() => validateInputs({ ...validPullRequest, repository: 'multi-tenant-platform-app', targetBranch: 'dev' }), /must be main/);
-  assert.throws(() => validateInputs({ ...validPullRequest, repository: 'multi-tenant-sub-app', targetBranch: 'main' }), /repository must be/);
+  assert.throws(() => validateInputs({ ...validPullRequest, repository: 'finder-smart-lab', targetBranch: 'main' }), /repository must be/);
 });

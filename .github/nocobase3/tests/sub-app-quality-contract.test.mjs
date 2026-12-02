@@ -3,13 +3,13 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
-const workflow = readFileSync(new URL('../../workflows/multi-tenant-sub-quality.yml', import.meta.url), 'utf8');
+const workflow = readFileSync(new URL('../../workflows/finder-smart-lab-quality.yml', import.meta.url), 'utf8');
 const checkout = readFileSync(new URL('../sub-app-checkout/action.yml', import.meta.url), 'utf8');
 const tokenHelper = readFileSync(new URL('../source-token.sh', import.meta.url), 'utf8');
 const setup = readFileSync(new URL('../sub-app-setup/action.yml', import.meta.url), 'utf8');
 
 test('the sub-app workflow matches the Bot run-name, dispatch inputs and five check names', () => {
-  assert.match(workflow, /^run-name: multi-tenant-sub-quality:.*inputs\.request_id/mu);
+  assert.match(workflow, /^run-name: finder-smart-lab-quality:.*inputs\.request_id/mu);
   assert.deepEqual(
     [...workflow.slice(0, workflow.indexOf('\npermissions:')).matchAll(/^      ([a-z_]+):$/gmu)].map((m) => m[1]),
     ['request_id', 'event_name', 'head_sha', 'base_sha', 'target_branch', 'pr_number', 'skip_label'],
@@ -23,7 +23,7 @@ test('the sub-app workflow matches the Bot run-name, dispatch inputs and five ch
 });
 
 test('checks the exact head with a sub-app-only OIDC token revoked before application installation', () => {
-  assert.match(checkout, /repository: nocobase\/multi-tenant-sub-app/u);
+  assert.match(checkout, /repository: nocobase\/finder-smart-lab/u);
   assert.match(checkout, /ref: \$\{\{ inputs\.head-sha \}\}/u);
   assert.match(checkout, /MERGE_PULL_REQUEST: 'false'/u);
   assert.match(checkout, /SUBMODULES: 'false'/u);

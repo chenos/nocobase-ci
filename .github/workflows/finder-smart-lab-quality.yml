@@ -1,6 +1,6 @@
-name: Multi-tenant sub-app quality
+name: Finder Smart Lab quality
 # This run name and all five job names are the nocobase-bot reporting protocol.
-run-name: multi-tenant-sub-quality:${{ inputs.event_name == 'pull_request' && format('PR-{0}', inputs.pr_number) || inputs.target_branch }}:${{ inputs.request_id }}
+run-name: finder-smart-lab-quality:${{ inputs.event_name == 'pull_request' && format('PR-{0}', inputs.pr_number) || inputs.target_branch }}:${{ inputs.request_id }}
 on:
   workflow_dispatch:
     inputs:
@@ -35,7 +35,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: multi-tenant-sub-quality-${{ inputs.request_id }}
+  group: finder-smart-lab-quality-${{ inputs.request_id }}
   cancel-in-progress: false
 defaults:
   run:
