@@ -8,9 +8,12 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const workflow = readFileSync(path.join(root, '.github/workflows/studio-quality.yml'), 'utf8');
 const checkout = readFileSync(path.join(root, '.github/nocobase3/studio-checkout/action.yml'), 'utf8');
 
-// The check names nocobase-bot mirrors onto nocobase/studio from this workflow (STUDIO_POOLED_CHECK_NAMES there), which
-// are also the jobs it hands a nocobase/studio token to.
-const expectedJobs = ['Submodule pointer', 'PR description', 'Lint', 'Typecheck', 'Test', 'API document', 'CLI reference', 'Studio e2e', 'Installer smoke'];
+// The check names nocobase-bot mirrors onto nocobase/studio from this workflow (STUDIO_POOLED_CHECK_NAMES there).
+const expectedJobs = ['Submodule pointer', 'PR description', 'Lint', 'Typecheck', 'API document', 'CLI reference', 'Test', 'Studio e2e', 'Installer smoke'];
+// The jobs `Test` and `Studio e2e` summarize (STUDIO_TEST_PART_JOB_NAMES and STUDIO_E2E_SHARD_JOB_NAMES there): each
+// checks Studio out with a token nocobase-bot hands it under this exact name, and none is a check of its own.
+const testParts = ['Test (1/4)', 'Test (2/4)', 'Test (3/4)', 'Test (4/4)', 'Test (builds and PostgreSQL)'];
+const e2eShards = ['Studio e2e (1/4)', 'Studio e2e (2/4)', 'Studio e2e (3/4)', 'Studio e2e (4/4)'];
 
 function job(id) {
   const start = workflow.indexOf(`\n  ${id}:\n`);
@@ -20,11 +23,23 @@ function job(id) {
   return next === -1 ? workflow.slice(start) : workflow.slice(start, start + 1 + next);
 }
 
+function matrixNames(id) {
+  return [...job(id).matchAll(/^          - name: (.+)$/gmu)].map((match) => match[1]);
+}
+
 function jobNames() {
-  const matrixNames = [...job('check').matchAll(/^          - name: (.+)$/gmu)].map((match) => match[1]);
-  return [...workflow.matchAll(/^  ([a-z][a-z0-9-]*):\n    name: (.+)$/gmu)].flatMap(([, , name]) =>
-    name === '${{ matrix.name }}' ? matrixNames : name,
-  );
+  return [...workflow.matchAll(/^  ([a-z][a-z0-9-]*):\n    name: (.+)$/gmu)].flatMap(([, id, name]) => {
+    if (name === '${{ matrix.name }}') return matrixNames(id);
+    if (name === 'Test (${{ matrix.name }})') {
+      const parts = job(id).match(/^        name: \[(.+)\]$/mu)?.[1].split(', ') ?? [];
+      return parts.map((part) => `Test (${part})`);
+    }
+    if (name === 'Studio e2e (${{ matrix.shard }}/4)') {
+      const shards = job(id).match(/^        shard: \[(.+)\]$/mu)?.[1].split(', ') ?? [];
+      return shards.map((shard) => `Studio e2e (${shard}/4)`);
+    }
+    return name;
+  });
 }
 
 test('names its runs as nocobase-bot finds them, and takes the forwarded inputs with the head branch', () => {
@@ -39,10 +54,11 @@ test('names its runs as nocobase-bot finds them, and takes the forwarded inputs 
 
 test('keeps the check job names, with PR description, Studio e2e and Installer smoke for pull requests only', () => {
   // `Framework build cache` is not a check: nocobase-bot mirrors only the names it expects.
-  assert.deepEqual(jobNames(), [...expectedJobs, 'Framework build cache']);
-  for (const id of ['pr-description', 'e2e', 'installer-smoke']) {
+  assert.deepEqual([...jobNames()].sort(), [...expectedJobs, ...testParts, ...e2eShards, 'Framework build cache'].sort());
+  for (const id of ['pr-description', 'e2e-shard', 'installer-smoke']) {
     assert.match(job(id), /if: \$\{\{ inputs\.event_name == 'pull_request' \}\}/u, id);
   }
+  assert.match(job('e2e'), /if: \$\{\{ always\(\) && inputs\.event_name == 'pull_request' \}\}/u);
   assert.doesNotMatch(workflow, /name: (Preview|Dist)\n/u);
 });
 
@@ -54,7 +70,8 @@ test('holds no secret, and checks Studio out with a token each job asks nocobase
     submodule: 'Submodule pointer',
     'pr-description': 'PR description',
     check: '${{ matrix.name }}',
-    e2e: 'Studio e2e',
+    'test-part': 'Test (${{ matrix.name }})',
+    'e2e-shard': 'Studio e2e (${{ matrix.shard }}/4)',
     'installer-smoke': 'Installer smoke',
   };
   for (const [id, name] of Object.entries(jobs)) {
@@ -66,7 +83,7 @@ test('holds no secret, and checks Studio out with a token each job asks nocobase
     // The helpers come from this repository, at the commit the run was dispatched from.
     assert.doesNotMatch(source.slice(0, studio), /repository:/u, id);
   }
-  assert.equal([...workflow.matchAll(/uses: \.\/\.github\/nocobase3\/studio-checkout\n/gu)].length, 5);
+  assert.equal([...workflow.matchAll(/uses: \.\/\.github\/nocobase3\/studio-checkout\n/gu)].length, 6);
 });
 
 test('revokes the source token after checking out, before any step of the workflow runs Studio code', () => {
@@ -88,7 +105,7 @@ test("gates the framework half before the pull request's own script, which gets 
   const script = source.indexOf('run: node scripts/check-submodule.mjs\n');
   assert.ok(gate !== -1 && script !== -1 && gate < script);
   assert.doesNotMatch(source.slice(script), /token/u);
-  for (const id of ['check', 'e2e']) {
+  for (const id of ['check', 'test-part', 'e2e-shard']) {
     const choose = job(id).indexOf('uses: ./.github/nocobase3/studio-framework\n');
     assert.ok(choose !== -1 && choose < job(id).indexOf('run: pnpm install "$INSTALL_FLAG"'), id);
   }
@@ -98,7 +115,7 @@ test('caches only the framework build, written by a job that runs no Studio code
   const restore = /uses: actions\/cache\/restore@v4\n/gu;
   const save = /uses: actions\/cache\/save@v4\n/gu;
   // Studio e2e only restores, and does so before installing, so the pull request's code cannot have chosen the key.
-  const e2e = job('e2e');
+  const e2e = job('e2e-shard');
   assert.equal([...e2e.matchAll(restore)].length, 1);
   assert.doesNotMatch(e2e, /actions\/cache\/save|actions\/cache@|^\s+cache:/mu);
   const restored = e2e.indexOf('- name: Restore the framework build');
@@ -109,7 +126,8 @@ test('caches only the framework build, written by a job that runs no Studio code
   assert.equal([...workflow.matchAll(save)].length, 1);
   assert.equal([...cache.matchAll(save)].length, 1);
   assert.doesNotMatch(cache, /nocobase3\/studio-checkout|nocobase3\/studio-framework\n|id-token|secrets\.|github-token|SOURCE_TOKEN/u);
-  assert.match(cache, /    needs: e2e\n/u);
+  assert.match(cache, /    needs: e2e-shard\n/u);
+  assert.doesNotMatch(cache, /needs\.e2e\.outputs/u);
   assert.match(cache, /https:\/\/github\.com\/nocobase\/nocobase\.git "\$FRAMEWORK_SHA"/u);
   for (const source of [e2e, cache]) assert.match(source, /path: studio\/vendor\/nocobase3\/packages\/\*\/\*\/dist\n/u);
   // No other job caches anything.
@@ -117,7 +135,7 @@ test('caches only the framework build, written by a job that runs no Studio code
   assert.doesNotMatch(workflow, /^\s+cache:/mu);
   const uploads = [...workflow.matchAll(/uses: actions\/upload-artifact@v4/gu)];
   assert.equal(uploads.length, 1);
-  assert.match(job('e2e'), /if: \$\{\{ failure\(\) \}\}\n        uses: actions\/upload-artifact@v4\n        with:\n          name: studio-e2e-results\n          path: studio\/test-results\n          if-no-files-found: ignore\n          retention-days: 3\n/u);
+  assert.match(e2e, /if: \$\{\{ failure\(\) \}\}\n        uses: actions\/upload-artifact@v4\n        with:\n          name: studio-e2e-results-\$\{\{ matrix\.shard \}\}\n          path: studio\/test-results\n          if-no-files-found: ignore\n          retention-days: 3\n/u);
 });
 
 test('saves the pull request description with the source token, and checks it from the checkout with no token or install', () => {
@@ -141,22 +159,47 @@ test('saves the pull request description with the source token, and checks it fr
   assert.doesNotMatch(source, /the pull request description is not checked/u);
   // `Submodule pointer` checks the framework's history; the checks and e2e need only the committed pointer.
   assert.doesNotMatch(job('submodule'), /submodules:|pull-request-body:/u);
-  for (const id of ['check', 'e2e']) {
+  for (const id of ['check', 'test-part', 'e2e-shard']) {
     assert.match(job(id), /\n          submodules: shallow\n/u, id);
     assert.doesNotMatch(job(id), /pull-request-body:/u, id);
   }
 });
 
-test('Test also runs the PostgreSQL query check when the branch has it', () => {
-  const source = readFileSync(new URL('../../workflows/studio-quality.yml', import.meta.url), 'utf8');
-  const test = source.slice(source.indexOf('- name: Test\n'), source.indexOf('- name: API document'));
-  assert.match(test, /pnpm test &&/u);
-  assert.match(test, /scripts\?\.\['test:releases:postgres'\]/u);
-  assert.match(test, /then pnpm test:releases:postgres; else echo /u);
+test('Test runs Vitest in four shards, and the edition build tests and PostgreSQL query check the branch has', () => {
+  const source = job('test-part');
+  assert.match(source, /\n        name: \[1\/4, 2\/4, 3\/4, 4\/4, builds and PostgreSQL\]\n/u);
+  assert.match(source, /PART: \$\{\{ matrix\.name \}\}\n/u);
+  // A shard runs Studio's own Vitest runner, or Vitest itself on a branch from before it.
+  assert.match(source, /\*\/4\)\n {14}if \[ -f scripts\/test-vitest\.mjs \]; then\n {16}node scripts\/test-vitest\.mjs "--shard=\$PART"\n {14}else\n {16}pnpm exec vitest run "--shard=\$PART"\n/u);
+  assert.match(source, /for script in test:editions:build test:releases:postgres; do/u);
+  assert.match(source, /pnpm "\$script"\n {16}else\n {18}echo "No \$script script; not checked\."\n/u);
+  assert.match(source, /set -euo pipefail/u);
+  assert.match(source, /fail-fast: false/u);
+  // Nothing runs Vitest unsharded any more, which would repeat every shard's work.
+  assert.doesNotMatch(workflow, /run: pnpm test(?: &&|\n)/u);
+});
+
+test('Studio e2e runs the flows in four shards, each building Studio itself', () => {
+  const source = job('e2e-shard');
+  assert.match(source, /\n        shard: \[1, 2, 3, 4\]\n/u);
+  assert.match(source, /fail-fast: false/u);
+  assert.match(source, /SHARD: \$\{\{ matrix\.shard \}\}\/4\n        run: \.\.\/\.github\/nocobase3\/run-studio-browser\.sh "\$PWD" pnpm test:e2e "--shard=\$SHARD"\n/u);
+  assert.match(source, /- name: Build Studio\n/u);
+  assert.doesNotMatch(source, /download-artifact|^    needs:/mu);
+});
+
+test('Test and Studio e2e pass only when every one of their parts did, and need no source token', () => {
+  for (const [id, parts] of [['test', 'test-part'], ['e2e', 'e2e-shard']]) {
+    const source = job(id);
+    assert.match(source, new RegExp(`    needs: ${parts}\\n    if: \\$\\{\\{ always\\(\\)`, 'u'), id);
+    assert.match(source, new RegExp(`RESULT: \\$\\{\\{ needs\\.${parts}\\.result \\}\\}`, 'u'), id);
+    assert.match(source, /if \[ "\$RESULT" != success \]; then\n {12}echo "::error::[^\n]+\n {12}exit 1\n/u, id);
+    assert.doesNotMatch(source, /studio-checkout|id-token|secrets\.|actions\/checkout/u, id);
+  }
 });
 
 test('checks Chromium before building and runs flows in the same browser container', () => {
-  const e2e = job('e2e');
+  const e2e = job('e2e-shard');
   const cache = job('framework-cache');
   for (const source of [e2e, cache]) {
     assert.match(source, /runs-on: ubuntu-24\.04/u);
