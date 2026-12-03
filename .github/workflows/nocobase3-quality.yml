@@ -424,7 +424,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [agents, 'projects, mail, cli', others]
+        shard: [agents, 'mail, cli', others]
     env:
       SHARD: ${{ matrix.shard }}
       FULL: ${{ needs.quality-plan.outputs.full }}
@@ -432,11 +432,9 @@ jobs:
       ASSIGNED_PACKAGES: |
         {
           "agents": ["@nocobase/app-plugin-agents", "@nocobase/agent-runner"],
-          "projects, mail, cli": [
-            "@nocobase/app-plugin-projects",
+          "mail, cli": [
             "@nocobase/app-plugin-mail",
             "@nocobase/create-plugin",
-            "@nocobase/app-plugin-releases",
             "@nocobase/app-cli-client",
             "@nocobase/app-cli"
           ]
