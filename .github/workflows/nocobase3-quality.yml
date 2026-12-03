@@ -398,7 +398,7 @@ jobs:
   #
   # - The heaviest packages are assigned to a shard by name in `ASSIGNED_PACKAGES`, grouped by measured duration.
   #   A name there that no longer matches a package fails the run rather than silently testing nothing.
-  # - `plugins` holds most application plugins and the three slowest plugin examples, about half of what `others` ran
+  # - `plugins` holds most application plugins and the five slowest plugin examples, about half of what `others` ran
   #   before it existed: 11 minutes, of which about 100 seconds were `scripts:test` and 8.5 minutes the packages.
   #   Every name in it also exists on v3-main, whose workspace is older, so that branch still passes the check above;
   #   a plugin added since, such as demo-mode, stays in `others` until v3-main has it too.
@@ -463,7 +463,9 @@ jobs:
             "@nocobase/app-plugin-i18n",
             "@nocobase/app-plugin-lifecycle-example",
             "@nocobase/app-plugin-repository-example",
-            "@nocobase/app-plugin-authorization-example"
+            "@nocobase/app-plugin-authorization-example",
+            "@nocobase/app-plugin-office-flows-example",
+            "@nocobase/app-plugin-realtime-example"
           ]
         }
     steps:
