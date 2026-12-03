@@ -398,10 +398,10 @@ jobs:
   #
   # - The heaviest packages are assigned to a shard by name in `ASSIGNED_PACKAGES`, grouped by measured duration.
   #   A name there that no longer matches a package fails the run rather than silently testing nothing.
-  # - `plugins` holds most application plugins and the five slowest plugin examples, about half of what `others` ran
-  #   before it existed: 11 minutes, of which about 100 seconds were `scripts:test` and 8.5 minutes the packages.
-  #   Every name in it also exists on v3-main, whose workspace is older, so that branch still passes the check above;
-  #   a plugin added since, such as demo-mode, stays in `others` until v3-main has it too.
+  # - `plugins` holds every application plugin and plugin example that v3-main also has, except those assigned above
+  #   and projects and releases, which are leaving the repository: about half of what `others` ran before it existed,
+  #   11 minutes, of which about 100 seconds were `scripts:test` and 8.5 minutes the packages. v3-main's workspace is older, and naming a package it lacks would fail the check above
+  #   there, so a plugin added since, such as demo-mode or verification, stays in `others` until v3-main has it too.
   # - `others` takes every remaining package by exclusion, so a new package lands there on its own, and the root's
   #   `scripts:test` and `db:test`.
   #
@@ -461,11 +461,22 @@ jobs:
             "@nocobase/app-plugin-authz-sharing-rules",
             "@nocobase/app-plugin-authz-restriction-rules",
             "@nocobase/app-plugin-i18n",
-            "@nocobase/app-plugin-lifecycle-example",
-            "@nocobase/app-plugin-repository-example",
             "@nocobase/app-plugin-authorization-example",
+            "@nocobase/app-plugin-cli-example",
+            "@nocobase/app-plugin-database-example",
+            "@nocobase/app-plugin-file-example",
+            "@nocobase/app-plugin-jobs-example",
+            "@nocobase/app-plugin-lifecycle-example",
+            "@nocobase/app-plugin-mail-example",
+            "@nocobase/app-plugin-notification-example",
             "@nocobase/app-plugin-office-flows-example",
-            "@nocobase/app-plugin-realtime-example"
+            "@nocobase/app-plugin-queue-example",
+            "@nocobase/app-plugin-realtime-example",
+            "@nocobase/app-plugin-repository-example",
+            "@nocobase/app-plugin-routes-example",
+            "@nocobase/app-plugin-service-provider-example",
+            "@nocobase/app-plugin-skills-example",
+            "@nocobase/app-plugin-template-print-example"
           ]
         }
     steps:
