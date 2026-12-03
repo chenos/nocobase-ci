@@ -398,8 +398,15 @@ jobs:
   #
   # - The heaviest packages are assigned to a shard by name in `ASSIGNED_PACKAGES`, grouped by measured duration.
   #   A name there that no longer matches a package fails the run rather than silently testing nothing.
+  # - `plugins` holds most application plugins and the three slowest plugin examples, about half of what `others` ran
+  #   before it existed: 11 minutes, of which about 100 seconds were `scripts:test` and 8.5 minutes the packages.
+  #   Every name in it also exists on v3-main, whose workspace is older, so that branch still passes the check above;
+  #   a plugin added since, such as demo-mode, stays in `others` until v3-main has it too.
   # - `others` takes every remaining package by exclusion, so a new package lands there on its own, and the root's
   #   `scripts:test` and `db:test`.
+  #
+  # A pull request that removes or renames an assigned package fails that check until the name is taken out of
+  # `ASSIGNED_PACKAGES` here; the package then runs in `others` on the branches that still have it.
   #
   # Packages run with `--no-sort`, because tests do not need dependency order.
   #
@@ -424,7 +431,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [agents, 'mail, cli', others]
+        shard: [agents, 'mail, cli', plugins, others]
     env:
       SHARD: ${{ matrix.shard }}
       FULL: ${{ needs.quality-plan.outputs.full }}
@@ -437,6 +444,26 @@ jobs:
             "@nocobase/create-plugin",
             "@nocobase/app-cli-client",
             "@nocobase/app-cli"
+          ],
+          "plugins": [
+            "@nocobase/app-plugin-knowledge",
+            "@nocobase/app-plugin-authentication",
+            "@nocobase/app-plugin-authorization",
+            "@nocobase/app-plugin-users",
+            "@nocobase/app-plugin-file",
+            "@nocobase/app-plugin-notification",
+            "@nocobase/app-plugin-api-keys",
+            "@nocobase/app-plugin-notification-in-app",
+            "@nocobase/app-plugin-notification-providers",
+            "@nocobase/app-plugin-scheduler",
+            "@nocobase/app-plugin-database-explorer",
+            "@nocobase/app-plugin-authz-default-access",
+            "@nocobase/app-plugin-authz-sharing-rules",
+            "@nocobase/app-plugin-authz-restriction-rules",
+            "@nocobase/app-plugin-i18n",
+            "@nocobase/app-plugin-lifecycle-example",
+            "@nocobase/app-plugin-repository-example",
+            "@nocobase/app-plugin-authorization-example"
           ]
         }
     steps:
