@@ -10,8 +10,8 @@ run-name: nocobase3-quality:${{ inputs.event_name == 'pull_request' && format('P
 # Fork pull requests are not forwarded. This file is the only definition of these checks: nocobase/nocobase keeps no copy.
 #
 # The bot mirrors these job names as check runs on nocobase/nocobase, so they are a protocol: `Changed files`,
-# `Typecheck`, `Test`, `Build`, `Create-app smoke (default)`, `Create-app smoke (examples)`, `App-installer smoke` and
-# `quality`. The database matrix is not mirrored job by job; `quality` fails when any selected database fails.
+# `Typecheck`, `Test`, `Build`, `Create-app smoke (default)`, `App-installer smoke` and `quality`. The database matrix
+# is not mirrored job by job; `quality` fails when any selected database fails.
 #
 # `Pro DB integration` is mirrored too, but `quality` does not wait for it, so it never blocks a merge: it tests the
 # database drivers kept in the private nocobase/nocobase3-pro (KingbaseES, Dameng, OceanBase) against the forwarded
@@ -33,8 +33,8 @@ run-name: nocobase3-quality:${{ inputs.event_name == 'pull_request' && format('P
 #   (the script's `pathDependencies`). Typecheck and Test cover only those; the root db:typecheck and db:test run
 #   when a selected package is one dev/db imports; scripts:test and the repository-wide checks always run.
 # - Build builds and pack-checks only the selected packages, unless a template, create-app or app-installer is among
-#   them: then it builds every package as before, because `Create-app smoke (default)` and `(examples)` install every
-#   packed tarball. Those two run only when a template or create-app is selected, `App-installer smoke` only when
+#   them: then it builds every package as before, because `Create-app smoke (default)` installs every packed
+#   tarball. It runs only when a template or create-app is selected, `App-installer smoke` only when
 #   app-installer or the default template is, and `quality` accepts them as skipped when the plan says so.
 # - A change outside every package, such as a changeset alone, builds and tests nothing but still runs the checks
 #   above. Every job still reports a result, so the mirrored check runs keep their names.
@@ -411,9 +411,9 @@ jobs:
   #
   # Packages run with `--no-sort`, because tests do not need dependency order.
   #
-  # The two application templates are left out. Their `tests/` ship in the template package, so `Create-app smoke
-  # (default)` and `(examples)` run the very same suites with `pnpm test` in an application generated from the packed
-  # tarballs; running them here as well only repeats them against the workspace sources.
+  # The application template is left out. Its `tests/` ship in the template package, so `Create-app smoke (default)`
+  # runs the very same suites with `pnpm test` in an application generated from the packed tarballs; running them here
+  # as well only repeats them against the workspace sources.
   #
   # The scripts are spelled out rather than called, so the ones they replace are compared first: a change to the root
   # test script fails here instead of silently leaving a part of the suite unrun.
@@ -742,10 +742,9 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  # Keep mirrored names static: skipped matrix jobs retain their unexpanded expression,
-  # so the bot cannot find the expected default/examples checks on documentation-only PRs.
-  # Both run only when the plan selects a template or create-app, and need Build's tarballs of every package.
-  # Examples runs its complete node and client projects on separate runners to leave room for the lifecycle checks.
+  # Keep the mirrored name static: a skipped matrix job retains its unexpanded expression, so the bot could not find
+  # the expected check on documentation-only PRs.
+  # It runs only when the plan selects a template or create-app, and needs Build's tarballs of every package.
   create-app-smoke-default:
     name: Create-app smoke (default)
     needs:
@@ -788,73 +787,6 @@ jobs:
           local-packages-only: 'true'
           template-kind: default
           package-artifacts: ${{ runner.temp }}/nocobase-pack-check
-
-  create-app-smoke-examples-projects:
-    name: Create-app smoke examples (${{ matrix.project }})
-    needs:
-      - build
-      - quality-plan
-    if: ${{ needs.quality-plan.outputs.run_create_app == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        project: [node, client]
-    steps:
-      - name: Check out the forwarded commit
-        uses: chenos/nocobase-ci/.github/actions/nocobase3-checkout@main
-        with:
-          event-name: ${{ inputs.event_name }}
-          head-sha: ${{ inputs.head_sha }}
-          base-sha: ${{ inputs.base_sha }}
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          run_install: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - name: Download checked package tarballs
-        uses: actions/download-artifact@v4
-        with:
-          name: create-app-packages
-          path: ${{ runner.temp }}/nocobase-pack-check
-
-      # Each runner installs the exact tarballs checked by Build into its own registry. Workspace package names have
-      # no upstream fallback, so an already-published version cannot hide a broken artifact from this checkout. The
-      # action is the checked-out source's own, at the workspace root.
-      - name: Verify create-app against the checked packages
-        uses: ./.github/actions/verify-create-app
-        with:
-          local-packages-only: 'true'
-          template-kind: examples
-          test-project: ${{ matrix.project }}
-          package-artifacts: ${{ runner.temp }}/nocobase-pack-check
-
-  # Keep the mirrored check static even when the plan skips the matrix. Every project also runs dev, build,
-  # production start, archive deployment and retarget; both consume the same checked tarballs from Build.
-  create-app-smoke-examples:
-    name: Create-app smoke (examples)
-    needs:
-      - quality-plan
-      - create-app-smoke-examples-projects
-    if: ${{ always() && needs.quality-plan.outputs.run_create_app == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Verify every Examples project
-        env:
-          RESULT: ${{ needs['create-app-smoke-examples-projects'].result }}
-        run: |
-          if [[ "$RESULT" != success ]]; then
-            echo "One or more Examples projects failed, were cancelled, or were unexpectedly skipped ($RESULT)."
-            exit 1
-          fi
 
   # Builds the default application's deployment archive and exercises the compiled installer's install, upgrade and
   # rollback paths on Debian. It builds what it needs itself, so it runs beside Build rather than after it.
@@ -1135,7 +1067,6 @@ jobs:
       - test
       - build
       - create-app-smoke-default
-      - create-app-smoke-examples
       - app-installer-smoke
       - db-integration-plan
       - db-integration
@@ -1153,7 +1084,6 @@ jobs:
           TEST_RESULT: ${{ needs.test.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           CREATE_APP_DEFAULT_RESULT: ${{ needs['create-app-smoke-default'].result }}
-          CREATE_APP_EXAMPLES_RESULT: ${{ needs['create-app-smoke-examples'].result }}
           APP_INSTALLER_SMOKE_RESULT: ${{ needs['app-installer-smoke'].result }}
           DB_PLAN_RESULT: ${{ needs['db-integration-plan'].result }}
           DB_SHOULD_RUN: ${{ needs['db-integration-plan'].outputs.should_run }}
@@ -1175,7 +1105,6 @@ jobs:
             fi
           }
           check_planned 'Create-app smoke (default)' "$RUN_CREATE_APP" "$CREATE_APP_DEFAULT_RESULT"
-          check_planned 'Create-app smoke (examples)' "$RUN_CREATE_APP" "$CREATE_APP_EXAMPLES_RESULT"
           check_planned 'App-installer smoke' "$RUN_APP_INSTALLER" "$APP_INSTALLER_SMOKE_RESULT"
 
           # Only accept a skipped matrix when the successful planner explicitly selected no databases.
