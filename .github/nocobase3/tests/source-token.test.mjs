@@ -24,7 +24,7 @@ esac
     GITHUB_OUTPUT:join(dir,'output'), CALLS:join(dir,'calls'), STATUS:'200', RESPONSE:'{"token":"fake-source"}', ...env}});
   return {...result, output:readFileSync(join(dir,'output'),'utf8'), calls:readFileSync(join(dir,'calls'),'utf8').trim().split('\n').filter(Boolean).length};
 }
-for (const kind of ['platform','sub-app']) test(`${kind}: writes only a valid masked token`, t => {
+for (const kind of ['pro','platform','sub-app']) test(`${kind}: writes only a valid masked token`, t => {
   const r=run(t,{SOURCE_TOKEN_KIND:kind});
   assert.equal(r.status,0,r.stderr);
   assert.equal(r.output,'token=fake-source\n');
@@ -53,4 +53,7 @@ for (const response of ['{}','not-json','{"token":""}','{"token":"x\\ny"}']) tes
   const r=run(t,{RESPONSE:response});
   assert.equal(r.status,1);
   assert.equal(r.output,'');
+});
+test('pro asks for its token at the Pro quality endpoint',()=>{
+  assert.match(readFileSync(script,'utf8'),/^  pro\) endpoint=pro-quality-source-token ;;$/m);
 });

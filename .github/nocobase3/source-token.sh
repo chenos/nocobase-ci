@@ -2,6 +2,7 @@
 # Request once: replaying a token POST can consume the one-time grant after a lost response.
 set -euo pipefail
 case "${SOURCE_TOKEN_KIND:-}" in
+  pro) endpoint=pro-quality-source-token ;;
   platform) endpoint=multi-tenant-platform-source-token ;;
   sub-app) endpoint=multi-tenant-sub-source-token ;;
   *) echo '::error::Unknown source token kind.'; exit 1 ;;
