@@ -1,0 +1,97 @@
+name: Check out a forwarded nocobase/nocobase3-pro snapshot
+description: Validate a forwarded Pro dispatch, get a read-only nocobase/nocobase3-pro token from nocobase-bot with the job's OIDC token, check out the immutable commits with the vendor/nocobase3 submodule, optionally merge the pull request, and revoke the token before any code of the forwarded commit runs.
+
+inputs:
+  path:
+    description: The directory nocobase/nocobase3-pro is checked out into.
+    default: pro
+  job:
+    description: The job's exact name; nocobase-bot hands each job of a run attempt one token.
+    required: true
+  request-id:
+    description: UUID identifying the originating source event.
+    required: true
+  event-name:
+    description: Source event type.
+    required: true
+  head-sha:
+    description: Immutable source head commit.
+    required: true
+  base-sha:
+    description: Immutable source base commit or the zero SHA.
+    required: true
+  target-branch:
+    description: Source target branch.
+    required: true
+  pr-number:
+    description: Source pull request number or 0 for a push.
+    required: true
+  skip-label:
+    description: Whether the source pull request has the release:skip label.
+    required: true
+  merge-pull-request:
+    description: Create and check out a local merge commit from base_sha and head_sha.
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Validate dispatch inputs
+      shell: bash
+      env:
+        REPOSITORY: nocobase3-pro
+        CHECKOUT_PATH: ${{ inputs.path }}
+        REQUEST_ID: ${{ inputs.request-id }}
+        EVENT_NAME: ${{ inputs.event-name }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        TARGET_BRANCH: ${{ inputs.target-branch }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        SKIP_LABEL: ${{ inputs.skip-label }}
+      run: node "$GITHUB_ACTION_PATH/../validate-inputs.mjs"
+
+    # The pool repositories keep no source credential: the job proves to nocobase-bot with its OIDC token (the job needs `id-token: write`) that it is a run of nocobase3-pro-quality.yml the bot dispatched, and gets an installation token that can only read nocobase/nocobase3-pro, once per job and run attempt (docs/ci-forwarding.md in nocobase-bot).
+    - name: Get a read-only source token
+      id: source-token
+      shell: bash
+      env:
+        SOURCE_TOKEN_KIND: pro
+        REQUEST_ID: ${{ inputs.request-id }}
+        JOB: ${{ inputs.job }}
+      run: bash "$GITHUB_ACTION_PATH/../source-token.sh"
+
+    - name: Check out the immutable source head
+      uses: actions/checkout@v4
+      with:
+        repository: nocobase/nocobase3-pro
+        ref: ${{ inputs.head-sha }}
+        token: ${{ steps.source-token.outputs.token }}
+        persist-credentials: false
+        fetch-depth: 0
+        submodules: recursive
+        path: ${{ inputs.path }}
+        show-progress: false
+
+    - name: Prepare the immutable source snapshot
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        EVENT_NAME: ${{ inputs.event-name }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        MERGE_PULL_REQUEST: ${{ inputs.merge-pull-request }}
+        SUBMODULES: 'true'
+      run: node "$GITHUB_ACTION_PATH/../prepare-snapshot.mjs"
+
+    - name: Revoke the source token
+      if: ${{ always() && steps.source-token.outputs.token != '' }}
+      shell: bash
+      env:
+        SOURCE_TOKEN: ${{ steps.source-token.outputs.token }}
+      run: |
+        curl --fail-with-body --silent --show-error --location \
+          --request DELETE \
+          --header 'Accept: application/vnd.github+json' \
+          --header "Authorization: Bearer $SOURCE_TOKEN" \
+          --header 'X-GitHub-Api-Version: 2022-11-28' \
+          https://api.github.com/installation/token
