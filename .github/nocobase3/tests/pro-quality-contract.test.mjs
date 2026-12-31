@@ -68,7 +68,7 @@ test('keeps the workflow dispatch and run-name contract', () => {
   assert.notEqual(permissionsStart, -1);
   const dispatch = workflow.slice(dispatchStart, permissionsStart);
   const inputs = [...dispatch.matchAll(/^      ([a-z_]+):$/gmu)].map((match) => match[1]);
-  assert.deepEqual(inputs, expectedInputs);
+  assert.deepEqual(inputs, [...expectedInputs, 'pr_draft']);
 
   for (const input of expectedInputs) {
     assert.match(
@@ -76,6 +76,25 @@ test('keeps the workflow dispatch and run-name contract', () => {
       new RegExp(`^      ${input}:\\n(?:        .+\\n)+?        required: true\\n        type: string$`, 'mu'),
     );
   }
+  // Optional and strict by default: a nocobase-bot that does not send it keeps dispatching.
+  assert.match(dispatch, /^      pr_draft:\n        description: .+\n        required: false\n        default: 'false'\n        type: string$/mu);
+});
+
+test('lets a draft skip the framework branch check in Submodule and catalog only, never on main', () => {
+  const draft = "${{ inputs.pr_draft || 'false' }}";
+  const submodule = jobSource('submodule');
+  assert.ok(submodule.includes(`PR_DRAFT: ${draft}\n        run: node "$GITHUB_WORKSPACE/.github/nocobase3/check-framework-pointer.mjs"\n`));
+  assert.match(submodule, /run: node \.\/scripts\/sync-workspace-config\.mjs --check\n/u);
+  const guard = jobSource('guard-main');
+  assert.match(guard, /TARGET_BRANCH: main\n        run: node "\$GITHUB_WORKSPACE\/\.github\/nocobase3\/check-framework-pointer\.mjs"\n/u);
+  assert.doesNotMatch(guard, /PR_DRAFT:/u);
+  assert.equal([...workflow.matchAll(/check-framework-pointer\.mjs"/gu)].length, 2);
+  // Every job that validates the dispatch validates pr_draft with it.
+  assert.equal(workflow.split(`          pr-draft: ${draft}\n`).length - 1, Object.keys(sourceJobs).length);
+  assert.ok(jobSource('pr-description').includes(`PR_DRAFT: ${draft}\n        run: node .github/nocobase3/validate-inputs.mjs\n`));
+  assert.match(checkout, /^  pr-draft:\n    description: .+\n    default: 'false'\n/mu);
+  assert.match(checkout, /^        PR_DRAFT: \$\{\{ inputs\.pr-draft \}\}\n/mu);
+  assert.doesNotMatch(workflow, /if: .*pr_draft/u);
 });
 
 test('keeps the check job names and branch conditions', () => {

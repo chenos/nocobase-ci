@@ -57,6 +57,10 @@ export function validateInputs(input) {
   if (!['true', 'false'].includes(input.skipLabel)) {
     reject('skip_label must be true or false.');
   }
+  // Optional: only nocobase3-pro-quality.yml has the input, and a nocobase-bot from before it does not send it.
+  if (input.prDraft !== undefined && !['', 'true', 'false'].includes(input.prDraft)) {
+    reject('pr_draft must be true or false.');
+  }
   if (input.repository === 'multi-tenant-platform-app' && input.targetBranch !== 'main') {
     reject('target_branch for multi-tenant-platform-app must be main.');
   }
@@ -83,6 +87,7 @@ export function validateInputs(input) {
   } else {
     if (input.prNumber !== '0') reject('pr_number must be 0 for a push.');
     if (input.skipLabel !== 'false') reject('skip_label must be false for a push.');
+    if (input.prDraft === 'true') reject('pr_draft must be false for a push.');
   }
 }
 
@@ -99,6 +104,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       prNumber: process.env.PR_NUMBER ?? '',
       skipLabel: process.env.SKIP_LABEL ?? '',
       submodules: process.env.SUBMODULES,
+      prDraft: process.env.PR_DRAFT,
     });
   } catch (error) {
     if (!(error instanceof InputValidationError)) throw error;

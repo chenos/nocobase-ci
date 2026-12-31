@@ -29,6 +29,9 @@ inputs:
   skip-label:
     description: Whether the source pull request has the release:skip label.
     required: true
+  pr-draft:
+    description: Whether the source pull request is a draft.
+    default: 'false'
   merge-pull-request:
     description: Create and check out a local merge commit from base_sha and head_sha.
     default: 'true'
@@ -48,6 +51,7 @@ runs:
         TARGET_BRANCH: ${{ inputs.target-branch }}
         PR_NUMBER: ${{ inputs.pr-number }}
         SKIP_LABEL: ${{ inputs.skip-label }}
+        PR_DRAFT: ${{ inputs.pr-draft }}
       run: node "$GITHUB_ACTION_PATH/../validate-inputs.mjs"
 
     # The pool repositories keep no source credential: the job proves to nocobase-bot with its OIDC token (the job needs `id-token: write`) that it is a run of nocobase3-pro-quality.yml the bot dispatched, and gets an installation token that can only read nocobase/nocobase3-pro, once per job and run attempt (docs/ci-forwarding.md in nocobase-bot).
