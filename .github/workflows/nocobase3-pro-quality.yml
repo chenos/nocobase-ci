@@ -39,6 +39,12 @@ on:
         description: Whether the source pull request has the release:skip label (true or false).
         required: true
         type: string
+      # Optional, so a nocobase-bot that does not send it yet keeps dispatching; without it every check is strict.
+      pr_draft:
+        description: Whether the source pull request is a draft (true or false).
+        required: false
+        default: 'false'
+        type: string
 
 permissions:
   contents: read
@@ -74,6 +80,7 @@ jobs:
           target-branch: ${{ inputs.target_branch }}
           pr-number: ${{ inputs.pr_number }}
           skip-label: ${{ inputs.skip_label }}
+          pr-draft: ${{ inputs.pr_draft || 'false' }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -84,6 +91,8 @@ jobs:
         working-directory: pro
         env:
           TARGET_BRANCH: ${{ inputs.target_branch }}
+          # A draft pull request to any branch but main may pin a framework commit that is not merged yet.
+          PR_DRAFT: ${{ inputs.pr_draft || 'false' }}
         run: node "$GITHUB_WORKSPACE/.github/nocobase3/check-framework-pointer.mjs"
 
       - name: Verify the catalog mirrors the submodule
@@ -116,6 +125,7 @@ jobs:
           target-branch: ${{ inputs.target_branch }}
           pr-number: ${{ inputs.pr_number }}
           skip-label: ${{ inputs.skip_label }}
+          pr-draft: ${{ inputs.pr_draft || 'false' }}
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -219,6 +229,7 @@ jobs:
           target-branch: ${{ inputs.target_branch }}
           pr-number: ${{ inputs.pr_number }}
           skip-label: ${{ inputs.skip_label }}
+          pr-draft: ${{ inputs.pr_draft || 'false' }}
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -290,6 +301,7 @@ jobs:
           target-branch: ${{ inputs.target_branch }}
           pr-number: ${{ inputs.pr_number }}
           skip-label: ${{ inputs.skip_label }}
+          pr-draft: ${{ inputs.pr_draft || 'false' }}
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -384,6 +396,7 @@ jobs:
           target-branch: ${{ inputs.target_branch }}
           pr-number: ${{ inputs.pr_number }}
           skip-label: ${{ inputs.skip_label }}
+          pr-draft: ${{ inputs.pr_draft || 'false' }}
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -435,6 +448,7 @@ jobs:
           target-branch: ${{ inputs.target_branch }}
           pr-number: ${{ inputs.pr_number }}
           skip-label: ${{ inputs.skip_label }}
+          pr-draft: ${{ inputs.pr_draft || 'false' }}
 
       - name: Select by changed files
         id: select
@@ -538,6 +552,7 @@ jobs:
           target-branch: ${{ inputs.target_branch }}
           pr-number: ${{ inputs.pr_number }}
           skip-label: ${{ inputs.skip_label }}
+          pr-draft: ${{ inputs.pr_draft || 'false' }}
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -645,6 +660,7 @@ jobs:
           target-branch: ${{ inputs.target_branch }}
           pr-number: ${{ inputs.pr_number }}
           skip-label: ${{ inputs.skip_label }}
+          pr-draft: ${{ inputs.pr_draft || 'false' }}
           merge-pull-request: 'false'
 
       - name: Set up pnpm
@@ -701,6 +717,7 @@ jobs:
           target-branch: ${{ inputs.target_branch }}
           pr-number: ${{ inputs.pr_number }}
           skip-label: ${{ inputs.skip_label }}
+          pr-draft: ${{ inputs.pr_draft || 'false' }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -722,6 +739,7 @@ jobs:
           fi
           echo 'No prerelease state files found'
 
+      # Not told whether the pull request is a draft: main accepts only a pointer on v3-main, from a draft too.
       - name: Check the submodule tracks the stable line
         working-directory: pro
         env:
@@ -765,6 +783,7 @@ jobs:
           TARGET_BRANCH: ${{ inputs.target_branch }}
           PR_NUMBER: ${{ inputs.pr_number }}
           SKIP_LABEL: ${{ inputs.skip_label }}
+          PR_DRAFT: ${{ inputs.pr_draft || 'false' }}
         run: node .github/nocobase3/validate-inputs.mjs
 
       - name: Get a pull request read token

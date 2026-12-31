@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { InputValidationError, validateInputs } from '../validate-inputs.mjs';
 
@@ -60,6 +62,43 @@ test('enforces event-specific base, pull request number, and label fields', () =
     { eventName: 'push', prNumber: '0', skipLabel: 'true' },
     'skip_label must be false for a push.',
   );
+});
+
+test('accepts an absent, empty, true or false pr_draft for a pull request, and never true for a push', () => {
+  const push = { eventName: 'push', baseSha: '0'.repeat(40), targetBranch: 'develop', prNumber: '0', skipLabel: 'false' };
+  for (const prDraft of [undefined, '', 'false', 'true']) {
+    assert.doesNotThrow(() => validateInputs({ ...validPullRequest, prDraft }), String(prDraft));
+  }
+  for (const prDraft of [undefined, '', 'false']) {
+    assert.doesNotThrow(() => validateInputs({ ...validPullRequest, ...push, prDraft }), String(prDraft));
+  }
+  rejects({ ...push, prDraft: 'true' }, 'pr_draft must be false for a push.');
+  for (const prDraft of ['yes', 'TRUE', '1', true]) rejects({ prDraft }, 'pr_draft must be true or false.');
+});
+
+test('reads pr_draft from PR_DRAFT on the command line, and accepts a caller that does not set it', () => {
+  const run = (env) =>
+    spawnSync(process.execPath, [fileURLToPath(new URL('../validate-inputs.mjs', import.meta.url))], {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        REPOSITORY: 'nocobase3-pro',
+        CHECKOUT_PATH: 'pro',
+        REQUEST_ID: validPullRequest.requestId,
+        EVENT_NAME: 'pull_request',
+        HEAD_SHA: validPullRequest.headSha,
+        BASE_SHA: validPullRequest.baseSha,
+        TARGET_BRANCH: 'develop',
+        PR_NUMBER: '42',
+        SKIP_LABEL: 'false',
+        ...env,
+      },
+    });
+  assert.equal(run({}).status, 0);
+  assert.equal(run({ PR_DRAFT: 'true' }).status, 0);
+  const push = run({ PR_DRAFT: 'true', EVENT_NAME: 'push', PR_NUMBER: '0' });
+  assert.equal(push.status, 1);
+  assert.match(push.stderr, /^::error::Invalid CI dispatch: pr_draft must be false for a push\.$/mu);
 });
 
 test('accepts only the forwarded source repositories and a plain checkout path', () => {

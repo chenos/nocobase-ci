@@ -16,7 +16,10 @@ export function frameworkBranches(remote, targetBranch) {
   return targetBranch === 'main' ? ['v3-main'] : ['v3', 'v3-develop'];
 }
 
-export function checkFrameworkPointer(directory, targetBranch) {
+// A draft pull request may pin a framework commit that is not merged yet, so that a Pro change and the framework change
+// it needs are developed and tested together; the check applies again once the pull request is ready for review. A pull
+// request to main never gets the exemption, nor does a submodule whose remote is not nocobase/nocobase.
+export function checkFrameworkPointer(directory, targetBranch, { prDraft = false } = {}) {
   const vendor = path.join(directory, 'vendor/nocobase3');
   const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   let remote = '';
@@ -39,6 +42,14 @@ export function checkFrameworkPointer(directory, targetBranch) {
   const match = /^160000 commit ([0-9a-f]{40})\tvendor\/nocobase3$/u.exec(entry);
   if (!match) throw new Error('HEAD must record vendor/nocobase3 as a Git submodule.');
   const pinned = match[1];
+  if (prDraft && targetBranch !== 'main') {
+    // The checkout fetched the pinned commit from nocobase/nocobase, or it would not be the submodule's HEAD.
+    const checkedOut = git(vendor, ['rev-parse', 'HEAD']);
+    if (checkedOut !== pinned) {
+      throw new Error(`vendor/nocobase3 is checked out at ${checkedOut}, not at the pinned framework commit ${pinned}.`);
+    }
+    return { branch: branches[0], pinned, ancestrySkipped: true };
+  }
   const existing = git(vendor, ['ls-remote', '--heads', 'origin', ...branches.map((name) => `refs/heads/${name}`)]);
   const branch = branches.find((name) => existing.split('\n').some((line) => line.endsWith(`\trefs/heads/${name}`)));
   if (!branch) throw new Error(`None of the framework branches ${branches.join(', ')} exists.`);
@@ -57,8 +68,16 @@ export function checkFrameworkPointer(directory, targetBranch) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const result = checkFrameworkPointer(process.cwd(), process.env.TARGET_BRANCH);
-    if (!result.delegated) console.log(`Framework ${result.pinned} is on ${result.branch}.`);
+    const result = checkFrameworkPointer(process.cwd(), process.env.TARGET_BRANCH, {
+      prDraft: process.env.PR_DRAFT === 'true',
+    });
+    if (result.ancestrySkipped) {
+      console.log(
+        `::notice::Draft pull request: skipping the ${result.branch} ancestry check for framework ${result.pinned}. It must be on ${result.branch} once the pull request is ready for review.`,
+      );
+    } else if (!result.delegated) {
+      console.log(`Framework ${result.pinned} is on ${result.branch}.`);
+    }
   } catch (error) {
     console.error(`::error::${error.message}`);
     process.exitCode = 1;

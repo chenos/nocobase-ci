@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { checkFrameworkPointer, frameworkBranches } from '../check-framework-pointer.mjs';
 
 test('maps Pro branch names according to the actual framework repository', () => {
@@ -101,6 +102,78 @@ test('follows the v3-develop to v3 rename, preferring v3 while both exist', (t) 
   assert.deepEqual(checkFrameworkPointer(f.pro, 'develop'), { branch: 'v3', pinned: f.base });
   for (const name of ['v3', 'v3-develop']) f.git(f.upstream, 'update-ref', '-d', `refs/heads/${name}`);
   assert.throws(() => checkFrameworkPointer(f.pro, 'develop'), /None of the framework branches v3, v3-develop exists/u);
+});
+
+// A commit of a framework feature branch that is merged nowhere, pinned and checked out as the submodule.
+function pinUnmerged(f) {
+  f.git(f.upstream, 'checkout', '-b', 'feat/unmerged', f.head);
+  f.git(f.upstream, 'commit', '--allow-empty', '-m', 'unmerged');
+  const unmerged = f.git(f.upstream, 'rev-parse', 'HEAD');
+  f.git(f.vendor, 'fetch', 'origin', unmerged);
+  f.pin(unmerged);
+  return unmerged;
+}
+
+test('lets only a draft pull request to a branch other than main pin an unmerged framework commit', (t) => {
+  const f = fixture(t);
+  const pinned = pinUnmerged(f);
+  for (const target of ['develop', 'feature/foo']) {
+    assert.deepEqual(checkFrameworkPointer(f.pro, target, { prDraft: true }), { branch: 'v3', pinned, ancestrySkipped: true });
+    assert.throws(() => checkFrameworkPointer(f.pro, target, { prDraft: false }), /not on v3-develop/u);
+    assert.throws(() => checkFrameworkPointer(f.pro, target), /not on v3-develop/u);
+  }
+  assert.throws(() => checkFrameworkPointer(f.pro, 'main', { prDraft: true }), /not on v3-main/u);
+  assert.throws(() => checkFrameworkPointer(f.pro, 'main', { prDraft: false }), /not on v3-main/u);
+});
+
+test('still requires of a draft a gitlink checked out at the pinned commit', (t) => {
+  const f = fixture(t);
+  const pinned = pinUnmerged(f);
+  f.git(f.vendor, 'checkout', '--detach', f.base);
+  assert.throws(
+    () => checkFrameworkPointer(f.pro, 'develop', { prDraft: true }),
+    new RegExp(`checked out at ${f.base}, not at the pinned framework commit ${pinned}`, 'u'),
+  );
+  f.git(f.pro, 'rm', '--cached', 'vendor/nocobase3');
+  f.git(f.pro, 'commit', '-m', 'drop the submodule');
+  assert.throws(() => checkFrameworkPointer(f.pro, 'develop', { prDraft: true }), /must record vendor\/nocobase3 as a Git submodule/u);
+});
+
+test('gives a draft no exemption while the submodule remote is not nocobase/nocobase', (t) => {
+  const f = fixture(t);
+  pinUnmerged(f);
+  f.setRemote('nocobase3');
+  mkdirSync(path.join(f.pro, 'scripts'));
+  writeFileSync(path.join(f.pro, 'scripts/pin-submodule.mjs'), 'process.exitCode = 1;');
+  assert.throws(() => checkFrameworkPointer(f.pro, 'develop', { prDraft: true }));
+  writeFileSync(path.join(f.pro, 'scripts/pin-submodule.mjs'), '');
+  assert.deepEqual(checkFrameworkPointer(f.pro, 'develop', { prDraft: true }), { branch: 'develop', delegated: true });
+});
+
+test('reads PR_DRAFT on the command line and names the pinned commit it skips the check for', (t) => {
+  const f = fixture(t);
+  const pinned = pinUnmerged(f);
+  const run = (env) => {
+    const { PR_DRAFT: _ignored, ...inherited } = process.env;
+    return spawnSync(process.execPath, [fileURLToPath(new URL('../check-framework-pointer.mjs', import.meta.url))], {
+      cwd: f.pro,
+      encoding: 'utf8',
+      env: { ...inherited, ...env },
+    });
+  };
+  const draft = run({ TARGET_BRANCH: 'develop', PR_DRAFT: 'true' });
+  assert.equal(draft.status, 0);
+  assert.ok(draft.stdout.startsWith(`::notice::Draft pull request: skipping the v3 ancestry check for framework ${pinned}.`), draft.stdout);
+  for (const env of [
+    { TARGET_BRANCH: 'develop' },
+    { TARGET_BRANCH: 'develop', PR_DRAFT: '' },
+    { TARGET_BRANCH: 'develop', PR_DRAFT: 'false' },
+    { TARGET_BRANCH: 'main', PR_DRAFT: 'true' },
+  ]) {
+    const strict = run(env);
+    assert.equal(strict.status, 1, JSON.stringify(env));
+    assert.match(strict.stderr, /^::error::The pinned framework commit is not on v3-/mu);
+  }
 });
 
 test('delegates unchanged legacy targets to the original source-owned checker', (t) => {
